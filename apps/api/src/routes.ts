@@ -13,7 +13,10 @@ import { certificateRoutes } from "./modules/certificates/certificate.routes";
 import { contractRoutes } from "./modules/contracts/contract.routes";
 import { documentRoutes } from "./modules/documents/document.routes";
 import { templateRoutes } from "./modules/templates/template.routes";
-import { participantRoutes } from "./modules/participants/participant.routes";
+import {
+  participantLegacyRoutes,
+  participantRoutes,
+} from "./modules/participants/participant.routes";
 import { signingRoutes } from "./modules/signing/signing.routes";
 import { auditRoutes } from "./modules/audit/audit.routes";
 import { webhookRoutes } from "./modules/webhooks/webhook.routes";
@@ -38,9 +41,10 @@ router.use("/api-keys", apiKeyRoutes);
 router.use("/organizations", organizationRoutes);
 router.use("/users", userRoutes);
 router.use("/contracts", contractRoutes);
+router.use("/contracts", participantRoutes);
 router.use("/documents", documentRoutes);
 router.use("/templates", templateRoutes);
-router.use("/participants", participantRoutes);
+router.use("/participants", participantLegacyRoutes);
 router.use("/audit", auditRoutes);
 router.use("/webhooks", webhookRoutes);
 router.use("/certificates", certificateRoutes);
