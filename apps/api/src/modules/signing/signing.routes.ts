@@ -50,6 +50,19 @@ router.get("/session/:token/download", async (req, res, next) => {
   }
 });
 
+router.post("/session/:token/consent", async (req, res, next) => {
+  try {
+    const consent = await service.recordConsent(
+      req.params.token,
+      req.ip,
+      req.headers["user-agent"]
+    );
+    res.json(consent);
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.post("/session/authenticate", validate(AuthenticateSchema), async (req, res, next) => {
   try {
     const session = await service.authenticate(

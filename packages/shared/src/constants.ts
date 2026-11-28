@@ -21,6 +21,7 @@ export const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 export const SIGNING_IP_RATE_LIMIT_MAX = 120;
 export const SIGNING_TOKEN_RATE_LIMIT_MAX = 60;
 export const LOGIN_RATE_LIMIT_MAX = 10;
+export const USER_AGENT_MAX_LENGTH = 512;
 
 export const AUDIT_EVENT_TYPES = {
   CONTRACT_CREATED: "contract.created",

@@ -1,5 +1,5 @@
 import prisma, { type Prisma } from "@axa-sign/database";
-import { hashToken, generateToken, generateId, AppError, BadRequestError, NotFoundError, UnauthorizedError, ForbiddenError, ConflictError, sha256 } from "@axa-sign/shared";
+import { hashToken, generateToken, generateId, AppError, BadRequestError, NotFoundError, UnauthorizedError, ForbiddenError, ConsentRequiredError, ConflictError, USER_AGENT_MAX_LENGTH, sha256 } from "@axa-sign/shared";
 import { applySignatures, validatePdf } from "@axa-sign/pdf";
 import { StorageClient, STORAGE_FOLDERS } from "@axa-sign/storage";
 import { eventBus } from "@axa-sign/events";
@@ -130,7 +130,73 @@ export class SigningService {
       throw new UnauthorizedError("Signing session has expired");
     }
 
-    return session;
+    return {
+      ...session,
+      consent: {
+        given: session.consentAcceptedAt !== null,
+        consentAcceptedAt: session.consentAcceptedAt,
+      },
+    };
+  }
+
+  async recordConsent(token: string, ipAddress?: string, userAgent?: string) {
+    const tokenHash = hashToken(token);
+
+    const session = await prisma.signingSession.findFirst({
+      where: { tokenHash },
+      include: { participant: { include: { contract: true } } },
+    });
+
+    if (!session) throw new NotFoundError("Signing session");
+    if (new Date() > session.expiresAt) {
+      throw new UnauthorizedError("Signing session has expired");
+    }
+
+    const cappedUserAgent = userAgent
+      ? userAgent.slice(0, USER_AGENT_MAX_LENGTH)
+      : null;
+
+    return prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const updated = await tx.signingSession.updateMany({
+        where: { id: session.id, consentAcceptedAt: null },
+        data: {
+          consentAcceptedAt: now,
+          consentIp: ipAddress ?? null,
+          consentUserAgent: cappedUserAgent,
+        },
+      });
+
+      if (updated.count === 1) {
+        await auditService.recordEvent(
+          {
+            type: "consent.accepted",
+            organizationId: session.participant.contract.organizationId,
+            contractId: session.participant.contractId,
+            ipAddress,
+            userAgent: cappedUserAgent ?? undefined,
+            data: {
+              actor: {
+                type: "participant",
+                id: session.participant.id,
+                name: session.participant.name,
+                email: session.participant.email,
+              },
+            },
+          },
+          tx
+        );
+      }
+
+      return tx.signingSession.findUniqueOrThrow({
+        where: { id: session.id },
+        select: {
+          consentAcceptedAt: true,
+          consentIp: true,
+          consentUserAgent: true,
+        },
+      });
+    });
   }
 
   async getDocument(token: string) {
@@ -252,6 +318,9 @@ export class SigningService {
     });
 
     if (!session) throw new NotFoundError("Signing session");
+    if (!session.consentAcceptedAt) {
+      throw new ConsentRequiredError();
+    }
     if (!session.authenticatedAt) {
       throw new UnauthorizedError("Session not authenticated");
     }
