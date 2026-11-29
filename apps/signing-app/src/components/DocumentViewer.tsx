@@ -22,6 +22,7 @@ interface DocumentViewerProps {
   url: string;
   mode: "view" | "place";
   placement?: Placement | null;
+  signerName?: string;
   onPlace?: (placement: Placement) => void;
   onLoaded?: (pageCount: number, firstPage: PageDims) => void;
 }
@@ -32,6 +33,7 @@ export function DocumentViewer({
   url,
   mode,
   placement,
+  signerName,
   onPlace,
   onLoaded,
 }: DocumentViewerProps) {
@@ -151,21 +153,35 @@ export function DocumentViewer({
 
     const overlay = document.createElement("div");
     overlay.className =
-      "signature-overlay absolute border-2 border-dashed border-blue-600 bg-blue-500/15 rounded-lg flex items-center justify-center font-bold text-blue-700 shadow-md select-none transition-all";
+      "signature-overlay absolute border-2 border-dashed border-blue-600 bg-blue-500/15 rounded-lg flex flex-col items-center justify-center font-bold text-blue-700 shadow-md select-none transition-all p-2";
     overlay.style.left = `${(placement.x / dims.width) * 100}%`;
     overlay.style.top = `${(placement.y / dims.height) * 100}%`;
-    overlay.style.width = "28%";
-    overlay.style.minHeight = "48px";
-    overlay.style.fontSize = "12px";
+    overlay.style.width = "32%";
+    overlay.style.minHeight = "64px";
+    overlay.style.fontSize = "11px";
     overlay.style.pointerEvents = "none";
+
+    const todayStr = new Intl.DateTimeFormat("fr-FR", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    }).format(new Date());
+
     overlay.innerHTML = `
-      <div style="display:flex;align-items:center;gap:6px;">
-        <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#2563eb;animation:pulse 1.5s infinite;"></span>
-        SIGN HERE
+      <div style="display:flex;align-items:center;gap:6px;margin-bottom:2px;">
+        <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#2563eb;box-shadow:0 0 6px #2563eb;"></span>
+        <span style="font-weight:800;letter-spacing:0.5px;color:#1d4ed8;">SIGNEZ ICI</span>
       </div>
+      ${signerName ? `<div style="font-size:10px;font-weight:600;color:#1e293b;max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${signerName}</div>` : ""}
+      <div style="font-size:9px;font-weight:500;color:#64748b;margin-top:1px;">Date : ${todayStr}</div>
     `;
     slot.appendChild(overlay);
-  }, [placement, mode]);
+
+    // Auto-scroll to the signature area (AXS-031)
+    setTimeout(() => {
+      overlay.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 100);
+  }, [placement, mode, signerName]);
 
   useEffect(() => {
     return () => {
