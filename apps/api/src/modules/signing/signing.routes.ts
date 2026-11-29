@@ -3,6 +3,7 @@ import { z } from "zod";
 import { validate } from "../../middleware/validate";
 import { sanitizeFilename, sendPdfAttachment } from "../../middleware/pdf-response";
 import { SigningService } from "./signing.service";
+import { DECLINE_REASON_MAX_LENGTH } from "@axa-sign/shared";
 
 const router = Router();
 const service = new SigningService();
@@ -18,6 +19,10 @@ const SignSchema = z.object({
   fieldX: z.number().optional(),
   fieldY: z.number().optional(),
   page: z.number().int().min(1).optional(),
+});
+
+const DeclineSchema = z.object({
+  reason: z.string().trim().min(1).max(DECLINE_REASON_MAX_LENGTH),
 });
 
 router.get("/session/:token", async (req, res, next) => {
@@ -71,6 +76,15 @@ router.post("/session/authenticate", validate(AuthenticateSchema), async (req, r
       req.headers["user-agent"]
     );
     res.json(session);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/session/:token/decline", validate(DeclineSchema), async (req, res, next) => {
+  try {
+    const result = await service.decline(req.params.token as string, req.body.reason);
+    res.json(result);
   } catch (error) {
     next(error);
   }

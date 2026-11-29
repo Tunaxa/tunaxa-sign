@@ -25,7 +25,7 @@ const { TemplateEngine } = await import(
 const { SigningService } = await import(
   "../src/modules/signing/signing.service.js"
 );
-const { acceptSigningConsent } = await import("./helpers/signing-consent.helper.js");
+const { acceptSigningConsent } = await import("./helpers/signing-consent.helper.mts");
 
 const SIGNATURE_DATA =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6X1uAAAAABJRU5ErkJggg==";
