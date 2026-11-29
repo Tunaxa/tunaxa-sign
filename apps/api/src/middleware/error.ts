@@ -1,6 +1,24 @@
 import type { Request, Response, NextFunction } from "express";
 import multer from "multer";
-import { AppError, ValidationError } from "@axa-sign/shared";
+import { AppError, ConflictError, ValidationError } from "@axa-sign/shared";
+
+function isVersionConflict(err: Error) {
+  const candidate = err as Error & {
+    code?: unknown;
+    meta?: { target?: unknown };
+  };
+  if (candidate.code !== "P2002") return false;
+
+  const target = candidate.meta?.target;
+  if (Array.isArray(target)) {
+    return (
+      target.includes("version") &&
+      (target.includes("contractId") || target.includes("templateId"))
+    );
+  }
+  if (typeof target !== "string") return false;
+  return /(contract_versions|template_versions).*version/i.test(target);
+}
 
 export function errorHandler(
   err: Error,
@@ -8,6 +26,14 @@ export function errorHandler(
   res: Response,
   _next: NextFunction
 ) {
+  if (isVersionConflict(err)) {
+    const conflict = new ConflictError("Version conflict; retry with the latest version");
+    return res.status(conflict.statusCode).json({
+      error: conflict.message,
+      code: conflict.code,
+    });
+  }
+
   console.error("[Error]", err);
 
   if (err instanceof ValidationError) {
