@@ -34,6 +34,7 @@ All notable changes to this project will be documented in this file.
 - TUN2-81: Scope standalone documents to their organization; applying the new `add_document_organization_id` migration is required.
 - TUN2-10: Enforce sequential signing order with completion exactly once per contract.
 - TUN2-83: Serialize audit appends per organization with an explicit sequence; applying the new `add_audit_event_sequence` migration is required.
+- TUN2-86: Record `contract.viewed` once per participant under the contract's real organization when the signing session is first authenticated.
 
 ### Security
 

@@ -3,12 +3,24 @@ import { emailQueue, webhookQueue } from "@axa-sign/queue";
 import { contractCompletedEmail } from "@axa-sign/notifications";
 import prisma from "@axa-sign/database";
 import type { CertificateService } from "../modules/certificates/certificate.service";
+import { AuditService } from "../modules/audit/audit.service";
+
+const auditService = new AuditService();
 
 /**
  * Wires the domain event bus to side effects.
  * Registered once at API boot.
  */
 export function registerEventHandlers(certificateService: CertificateService) {
+  eventBus.on("contract.viewed", async (event) => {
+    await auditService.recordEvent({
+      type: event.type,
+      organizationId: event.organizationId,
+      contractId: event.contractId,
+      data: { participantId: event.participantId },
+    });
+  });
+
   // ── Contract sent → webhook (sessions and invites are created by ContractService.send) ──
   eventBus.on("contract.sent", async (event) => {
     await emitWebhook(event, event.organizationId);
