@@ -99,6 +99,7 @@ model Contract {
   creator    User   @relation("ContractCreator", fields: [createdBy], references: [id])
 
   expiresAt  DateTime?
+  message    String?
   createdAt  DateTime @default(now())
   sentAt     DateTime?
   viewedAt   DateTime?

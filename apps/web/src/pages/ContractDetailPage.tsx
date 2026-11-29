@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { useParams, Link } from "react-router-dom";
 import {
   useContract,
@@ -6,6 +6,7 @@ import {
   useCancelContract,
   useDeleteParticipant,
   useUpdateParticipant,
+  useRemindParticipant,
   useDownloadContractPdf,
   useDownloadCertificate,
   useContractAudit,
@@ -16,6 +17,7 @@ import { ParticipantModal } from "@/components/contracts/ParticipantModal";
 import { SendConfirmModal } from "@/components/contracts/SendConfirmModal";
 import { Button, StatusBadge, Card } from "@axa-sign/ui";
 import { format } from "date-fns";
+import { api } from "@/lib/api";
 import {
   ArrowLeft,
   Send,
@@ -43,6 +45,12 @@ import {
   Globe,
   Mail,
   FilePlus,
+  RefreshCw,
+  FileUp,
+  UploadCloud,
+  MessageSquare,
+  AlertCircle,
+  ExternalLink,
 } from "lucide-react";
 
 export function ContractDetailPage() {
@@ -52,6 +60,7 @@ export function ContractDetailPage() {
   const cancelContract = useCancelContract();
   const deleteParticipant = useDeleteParticipant();
   const updateParticipant = useUpdateParticipant();
+  const remindParticipant = useRemindParticipant();
 
   // Downloads (AXS-018)
   const downloadPdf = useDownloadContractPdf();
@@ -66,15 +75,32 @@ export function ContractDetailPage() {
     isFetching: isAuditFetching,
   } = useContractAudit(id!);
 
+  // Navigation Tab State (AXS-033: Details vs PDF Preview)
+  const [activeTab, setActiveTab] = useState<"details" | "preview">("details");
+
   // Participant Modal States
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingParticipant, setEditingParticipant] = useState<Participant | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
   // Send Confirmation Modal & Guard States (AXS-017)
   const [isSendConfirmOpen, setIsSendConfirmOpen] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+
+  // Cancel Contract Modal State (AXS-032)
+  const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  // Replace Document Modal State (AXS-033)
+  const [isReplaceDocModalOpen, setIsReplaceDocModalOpen] = useState(false);
+  const [replaceFile, setReplaceFile] = useState<File | null>(null);
+  const [replaceProgress, setReplaceProgress] = useState<number>(0);
+  const [replaceError, setReplaceError] = useState<string | null>(null);
+  const [isReplacingDoc, setIsReplacingDoc] = useState(false);
+  const replaceFileInputRef = useRef<HTMLInputElement>(null);
 
   if (isLoading) {
     return (
@@ -262,6 +288,117 @@ export function ContractDetailPage() {
           icon: PenTool,
           className: "bg-blue-50 text-blue-700 border-blue-200/60",
         };
+    }
+  };
+
+  // Participant Status Badge Helper (AXS-032)
+  const getParticipantStatusBadge = (status: string) => {
+    switch (status) {
+      case "SIGNED":
+        return {
+          label: "Signé",
+          className: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+          icon: CheckCircle2,
+        };
+      case "DECLINED":
+        return {
+          label: "Refusé",
+          className: "bg-red-50 text-red-700 ring-red-600/20",
+          icon: XCircle,
+        };
+      case "VIEWED":
+        return {
+          label: "Consulté",
+          className: "bg-purple-50 text-purple-700 ring-purple-600/20",
+          icon: Eye,
+        };
+      case "NOTIFIED":
+        return {
+          label: "Notifié",
+          className: "bg-blue-50 text-blue-700 ring-blue-600/20",
+          icon: Mail,
+        };
+      case "PENDING":
+      default:
+        return {
+          label: "En attente",
+          className: "bg-slate-100 text-slate-600 ring-slate-500/20",
+          icon: Clock,
+        };
+    }
+  };
+
+  // Resend invitation handler (AXS-032)
+  const handleRemindParticipant = async (participantId: string, participantName: string) => {
+    try {
+      setActionError(null);
+      setActionSuccess(null);
+      await remindParticipant.mutateAsync({
+        participantId,
+        contractId: contract.id,
+      });
+      setActionSuccess(`Relance envoyée avec succès à ${participantName}.`);
+      setTimeout(() => setActionSuccess(null), 5000);
+    } catch (err: unknown) {
+      setActionError(
+        err instanceof Error ? err.message : "Erreur lors de la relance du participant."
+      );
+    }
+  };
+
+  // Cancel contract handler with mandatory reason (AXS-032)
+  const handleConfirmCancel = async () => {
+    if (!cancelReason.trim()) {
+      setCancelError("Veuillez saisir un motif pour annuler ce contrat.");
+      return;
+    }
+    try {
+      setCancelError(null);
+      await cancelContract.mutateAsync({
+        contractId: contract.id,
+        reason: cancelReason.trim(),
+      });
+      setIsCancelModalOpen(false);
+      setCancelReason("");
+    } catch (err: unknown) {
+      setCancelError(
+        err instanceof Error ? err.message : "Erreur lors de l'annulation du contrat."
+      );
+    }
+  };
+
+  // Replace Document Handler (AXS-033)
+  const handleConfirmReplaceDoc = async () => {
+    if (!replaceFile) {
+      setReplaceError("Veuillez sélectionner un fichier PDF de remplacement.");
+      return;
+    }
+    setReplaceError(null);
+    setIsReplacingDoc(true);
+    setReplaceProgress(10);
+
+    try {
+      const formData = new FormData();
+      formData.append("file", replaceFile);
+      formData.append("contractId", contract.id);
+
+      await api.upload<{ id: string }>("/documents", formData, (percent) => {
+        setReplaceProgress(percent);
+      });
+
+      setReplaceProgress(100);
+      setTimeout(() => {
+        setIsReplacingDoc(false);
+        setIsReplaceDocModalOpen(false);
+        setReplaceFile(null);
+        setReplaceProgress(0);
+        window.location.reload();
+      }, 500);
+    } catch (err: unknown) {
+      setReplaceError(
+        err instanceof Error ? err.message : "Erreur lors du remplacement du document."
+      );
+      setIsReplacingDoc(false);
     }
   };
 
@@ -488,11 +625,15 @@ export function ContractDetailPage() {
 
               <Button
                 variant="danger"
-                onClick={() => cancelContract.mutate(contract.id)}
+                onClick={() => {
+                  setCancelReason("");
+                  setCancelError(null);
+                  setIsCancelModalOpen(true);
+                }}
                 loading={cancelContract.isPending}
                 leftIcon={<XCircle size={15} />}
               >
-                Annuler
+                Annuler le contrat
               </Button>
             </div>
           )}
@@ -617,10 +758,173 @@ export function ContractDetailPage() {
             </button>
           </div>
         )}
+
+        {/* Action Success Toast Banner */}
+        {actionSuccess && (
+          <div className="mt-4 flex items-center justify-between gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+              <span>{actionSuccess}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionSuccess(null)}
+              className="text-emerald-600 hover:text-emerald-900 text-[11px] underline"
+            >
+              Fermer
+            </button>
+          </div>
+        )}
+
+        {/* Expiration and Message Notice (AXS-034) */}
+        {(contract.expiresAt || contract.message) && (
+          <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-slate-100">
+            {contract.expiresAt && (
+              <div className="flex items-center gap-2.5 rounded-xl bg-amber-50/70 border border-amber-200/60 p-2.5 text-xs text-amber-900">
+                <Clock size={16} className="text-amber-600 shrink-0" />
+                <div>
+                  <span className="font-bold">Échéance de signature :</span>{" "}
+                  <span>{format(new Date(contract.expiresAt), "dd MMMM yyyy")}</span>
+                </div>
+              </div>
+            )}
+
+            {contract.message && (
+              <div className="flex items-start gap-2.5 rounded-xl bg-slate-50 border border-slate-200/80 p-2.5 text-xs text-slate-700 md:col-span-1">
+                <MessageSquare size={16} className="text-brand-600 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <span className="font-bold text-slate-900 block mb-0.5">Message d'accompagnement :</span>
+                  <p className="text-slate-600 italic line-clamp-2">{contract.message}</p>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </Card>
 
+      {/* Tabs navigation: Details vs PDF Preview (AXS-033) */}
+      <div className="flex border-b border-slate-200">
+        <button
+          type="button"
+          onClick={() => setActiveTab("details")}
+          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold border-b-2 transition-colors ${
+            activeTab === "details"
+              ? "border-brand-600 text-brand-600"
+              : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
+          }`}
+        >
+          <Users size={16} />
+          Détails & Signataires ({sortedParticipants.length})
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("preview")}
+          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold border-b-2 transition-colors ${
+            activeTab === "preview"
+              ? "border-brand-600 text-brand-600"
+              : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
+          }`}
+        >
+          <Eye size={16} />
+          Aperçu du Document PDF
+          {hasDocument && (
+            <span className="bg-emerald-100 text-emerald-800 text-[10px] px-2 py-0.5 rounded-full font-semibold">
+              PDF prêt
+            </span>
+          )}
+        </button>
+      </div>
+
       {/* Detail Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {activeTab === "preview" ? (
+        /* PDF Preview Tab (AXS-033) */
+        <div className="space-y-4">
+          <Card padding="md">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-50 text-brand-600">
+                  <FileText size={18} />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Aperçu intégré du document PDF
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Lecture et vérification du document avant ou après signature
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {hasDocument && (
+                  <a
+                    href={`/api/v1/contracts/${contract.id}/download`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                  >
+                    <ExternalLink size={13} />
+                    Ouvrir dans un nouvel onglet
+                  </a>
+                )}
+                {isDraft && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setReplaceFile(null);
+                      setReplaceError(null);
+                      setIsReplaceDocModalOpen(true);
+                    }}
+                    leftIcon={<FileUp size={14} />}
+                  >
+                    Remplacer le document
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {hasDocument ? (
+              <div className="w-full h-[750px] rounded-xl overflow-hidden border border-slate-200 bg-slate-100 flex flex-col">
+                <iframe
+                  src={`/api/v1/contracts/${contract.id}/download#toolbar=1&navpanes=0`}
+                  title={documentInfo?.name || "Aperçu du document PDF"}
+                  className="w-full h-full border-0"
+                />
+              </div>
+            ) : (
+              <div className="py-16 text-center rounded-xl border border-dashed border-slate-200 bg-slate-50/50">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-600 mb-3">
+                  <FileText size={28} />
+                </div>
+                <h3 className="text-sm font-bold text-slate-800">
+                  Aucun document PDF n'est associé à ce contrat
+                </h3>
+                <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
+                  Importez un fichier PDF (jusqu'à 50 Mo) pour visualiser le contenu et configurer les signataires.
+                </p>
+                {isDraft && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="mt-4"
+                    onClick={() => {
+                      setReplaceFile(null);
+                      setReplaceError(null);
+                      setIsReplaceDocModalOpen(true);
+                    }}
+                    leftIcon={<FileUp size={15} />}
+                  >
+                    Téléverser un document PDF
+                  </Button>
+                )}
+              </div>
+            )}
+          </Card>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column: Participants & Audit Trail */}
         <div className="lg:col-span-2 space-y-6">
           {/* Participants Card (AXS-016) */}
@@ -771,19 +1075,35 @@ export function ContractDetailPage() {
                         </div>
                       </div>
 
-                      {/* Right: Status and Edit/Delete Actions */}
-                      <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
-                        {/* Status Badge */}
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${
-                            isSigned
-                              ? "bg-emerald-50 text-emerald-700 ring-emerald-600/20"
-                              : "bg-slate-100 text-slate-600 ring-slate-500/20"
-                          }`}
-                        >
-                          {isSigned ? <CheckCircle2 size={12} /> : <Clock size={12} />}
-                          {p.status}
-                        </span>
+                      {/* Right: Status and Edit/Delete/Remind Actions */}
+                      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
+                        {/* Status Badge (AXS-032) */}
+                        {(() => {
+                          const statusInfo = getParticipantStatusBadge(p.status);
+                          const StatusIcon = statusInfo.icon;
+                          return (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${statusInfo.className}`}
+                            >
+                              <StatusIcon size={12} />
+                              {statusInfo.label}
+                            </span>
+                          );
+                        })()}
+
+                        {/* Remind button if contract sent/active and participant pending or notified (AXS-032) */}
+                        {contract.status === "SENT" && !isSigned && p.status !== "DECLINED" && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => handleRemindParticipant(p.id, p.name)}
+                            loading={remindParticipant.isPending}
+                            leftIcon={<RefreshCw size={12} />}
+                            title="Renvoyer l'email d'invitation à ce participant"
+                          >
+                            Renvoyer
+                          </Button>
+                        )}
 
                         {/* Edit & Delete Buttons in DRAFT */}
                         {isDraft && (
@@ -999,6 +1319,23 @@ export function ContractDetailPage() {
                   </div>
                 )}
 
+                {/* Replace Document Button in DRAFT (AXS-033) */}
+                {isDraft && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setReplaceFile(null);
+                      setReplaceError(null);
+                      setIsReplaceDocModalOpen(true);
+                    }}
+                    leftIcon={<FileUp size={14} />}
+                    className="w-full justify-center text-xs mt-2"
+                  >
+                    Remplacer le document
+                  </Button>
+                )}
+
                 {/* Direct downloads when completed (AXS-018) */}
                 {isCompleted && (
                   <div className="pt-2 border-t border-slate-100 flex flex-col gap-2">
@@ -1034,6 +1371,21 @@ export function ContractDetailPage() {
                 <p className="text-[11px] text-slate-400 mt-0.5 max-w-[200px] mx-auto">
                   Un document PDF doit être rattaché pour pouvoir envoyer ce contrat.
                 </p>
+                {isDraft && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      setReplaceFile(null);
+                      setReplaceError(null);
+                      setIsReplaceDocModalOpen(true);
+                    }}
+                    leftIcon={<FileUp size={14} />}
+                    className="mt-3 text-xs"
+                  >
+                    Ajouter un document PDF
+                  </Button>
+                )}
               </div>
             )}
           </Card>
@@ -1074,6 +1426,190 @@ export function ContractDetailPage() {
           </Card>
         </div>
       </div>
+      )}
+
+      {/* Cancel Contract Modal with Mandatory Reason (AXS-032) */}
+      {isCancelModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-modal border border-slate-100 animate-slide-in">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-red-50 text-red-600 mb-3">
+              <XCircle size={26} />
+            </div>
+            <h3 className="text-base font-bold text-center text-slate-900">
+              Annuler définitivement ce contrat ?
+            </h3>
+            <p className="text-xs text-center text-slate-500 mt-1 mb-4">
+              Cette action est irréversible. Le circuit de signature sera interrompu et tous les participants seront avertis.
+            </p>
+
+            {cancelError && (
+              <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 flex items-center gap-2">
+                <AlertCircle size={15} className="shrink-0" />
+                <span>{cancelError}</span>
+              </div>
+            )}
+
+            <div className="space-y-2 mb-5">
+              <label htmlFor="cancel-reason" className="block text-xs font-semibold text-slate-700">
+                Motif de l'annulation <span className="text-red-500">*</span>
+              </label>
+              <textarea
+                id="cancel-reason"
+                rows={3}
+                placeholder="Ex : Erreur dans les clauses contractuelles, document obsolète..."
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 p-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-red-500 focus:outline-none focus:ring-1 focus:ring-red-500"
+                required
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setIsCancelModalOpen(false)}
+                disabled={cancelContract.isPending}
+              >
+                Retour
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={handleConfirmCancel}
+                loading={cancelContract.isPending}
+                disabled={!cancelReason.trim()}
+              >
+                Confirmer l'annulation
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Replace Document Modal in DRAFT (AXS-033) */}
+      {isReplaceDocModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-modal border border-slate-100 animate-slide-in">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-50 text-brand-600">
+                  <FileUp size={20} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Remplacer le document PDF
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Ce fichier remplacera le document actuel en créant une nouvelle version
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsReplaceDocModalOpen(false)}
+                disabled={isReplacingDoc}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
+              >
+                <XCircle size={18} />
+              </button>
+            </div>
+
+            {replaceError && (
+              <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 flex items-center gap-2">
+                <AlertCircle size={15} className="shrink-0" />
+                <span>{replaceError}</span>
+              </div>
+            )}
+
+            <div className="space-y-4">
+              <div
+                onClick={() => replaceFileInputRef.current?.click()}
+                className="group relative flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/60 p-6 text-center cursor-pointer hover:border-brand-500 hover:bg-brand-50/30 transition-all"
+              >
+                <input
+                  ref={replaceFileInputRef}
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files[0]) {
+                      const file = e.target.files[0];
+                      if (file.size > 50 * 1024 * 1024) {
+                        setReplaceError("Le fichier dépasse la limite autorisée de 50 Mo.");
+                        return;
+                      }
+                      setReplaceFile(file);
+                      setReplaceError(null);
+                    }
+                  }}
+                  className="hidden"
+                />
+
+                <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-xl bg-white shadow-xs border border-slate-200 text-brand-600">
+                  <UploadCloud size={20} />
+                </div>
+
+                <p className="text-xs font-semibold text-slate-800">
+                  {replaceFile ? (
+                    <span className="text-brand-600 font-bold">{replaceFile.name}</span>
+                  ) : (
+                    <>
+                      <span className="text-brand-600 underline">Cliquez pour choisir</span> un nouveau PDF
+                    </>
+                  )}
+                </p>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  PDF uniquement • 50 Mo max {replaceFile && `• ${(replaceFile.size / (1024 * 1024)).toFixed(2)} Mo`}
+                </p>
+              </div>
+
+              {isReplacingDoc && (
+                <div className="space-y-1.5 bg-blue-50/70 p-3 rounded-xl border border-blue-100">
+                  <div className="flex justify-between text-[11px] font-semibold text-blue-900">
+                    <span>Téléversement et scellement du PDF...</span>
+                    <span>{replaceProgress}%</span>
+                  </div>
+                  <div className="h-1.5 w-full bg-blue-200 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-brand-600 transition-all duration-300"
+                      style={{ width: `${replaceProgress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-4 mt-4 border-t border-slate-100">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setIsReplaceDocModalOpen(false)}
+                disabled={isReplacingDoc}
+              >
+                Annuler
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleConfirmReplaceDoc}
+                loading={isReplacingDoc}
+                disabled={!replaceFile || isReplacingDoc}
+                leftIcon={<FileUp size={14} />}
+              >
+                Téléverser et remplacer
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Send Confirmation Modal (AXS-017) */}
       <SendConfirmModal

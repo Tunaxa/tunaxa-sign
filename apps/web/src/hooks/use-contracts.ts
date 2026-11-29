@@ -41,6 +41,9 @@ export interface Contract {
   createdAt: string;
   sentAt?: string;
   completedAt?: string;
+  cancelledAt?: string;
+  expiresAt?: string | null;
+  message?: string | null;
   participants: Participant[];
   versions?: ContractVersion[];
   creator: {
@@ -89,8 +92,12 @@ export function useCreateContract() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (data: { title: string; templateId?: string }) =>
-      api.post<Contract>("/contracts", data),
+    mutationFn: (data: {
+      title: string;
+      expiresAt?: string;
+      message?: string;
+      templateId?: string;
+    }) => api.post<Contract>("/contracts", data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["contracts"] });
     },
@@ -114,12 +121,19 @@ export function useCancelContract() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (contractId: string) =>
-      api.post<Contract>(`/contracts/${contractId}/cancel`),
-    onSuccess: (_, contractId) => {
+    mutationFn: ({ contractId, reason }: { contractId: string; reason?: string }) =>
+      api.post<Contract>(`/contracts/${contractId}/cancel`, { reason }),
+    onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ["contracts"] });
-      queryClient.invalidateQueries({ queryKey: ["contract", contractId] });
+      queryClient.invalidateQueries({ queryKey: ["contract", variables.contractId] });
     },
+  });
+}
+
+export function useRemindParticipant() {
+  return useMutation({
+    mutationFn: ({ participantId, contractId: _contractId }: { participantId: string; contractId?: string }) =>
+      api.post<{ success: boolean }>(`/participants/${participantId}/remind`),
   });
 }
 
