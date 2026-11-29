@@ -4,19 +4,21 @@ dotenv.config({ path: path.resolve(__dirname, "../../.env") });
 dotenv.config({ path: path.resolve(process.cwd(), ".env") });
 dotenv.config();
 
+import { createStorageClient } from "@axa-sign/storage";
 import { startDocumentWorker } from "./document.worker";
 import { startEmailWorker } from "./email.worker";
 import { startWebhookWorker } from "./webhook.worker";
-import { startAuditWorker } from "./audit.worker";
 import { startCleanupWorker } from "./cleanup.worker";
 
 async function main() {
   console.log("[Workers] Starting AXA Sign workers...");
 
+  await createStorageClient().ensureBucket();
+  console.log(`[Workers] Storage bucket ready: ${process.env.STORAGE_BUCKET || "axa-sign"}`);
+
   startDocumentWorker();
   startEmailWorker();
   startWebhookWorker();
-  startAuditWorker();
   startCleanupWorker();
 
   console.log("[Workers] All workers started");
