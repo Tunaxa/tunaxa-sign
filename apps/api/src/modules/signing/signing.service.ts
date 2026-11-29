@@ -171,7 +171,7 @@ export class SigningService {
 
     const session = await prisma.signingSession.findFirst({
       where: { tokenHash },
-      include: { participant: true },
+      include: { participant: { include: { contract: true } } },
     });
 
     if (!session) throw new NotFoundError("Signing session");
@@ -188,13 +188,23 @@ export class SigningService {
       },
     });
 
-    await eventBus.emit({
-      type: "contract.viewed",
-      organizationId: "",
-      contractId: session.participant.contractId,
-      participantId: session.participantId,
-      occurredAt: new Date(),
+    const viewed = await prisma.participant.updateMany({
+      where: {
+        id: session.participantId,
+        status: { in: ["PENDING", "SENT"] },
+      },
+      data: { status: "VIEWED" },
     });
+
+    if (viewed.count > 0) {
+      await eventBus.emit({
+        type: "contract.viewed",
+        organizationId: session.participant.contract.organizationId,
+        contractId: session.participant.contractId,
+        participantId: session.participantId,
+        occurredAt: new Date(),
+      });
+    }
 
     return updated;
   }

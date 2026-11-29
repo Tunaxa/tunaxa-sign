@@ -422,7 +422,7 @@ test("TUN2-8: chained signatures, concurrency, atomicity and errors", async (t) 
       assert.deepEqual((await versions(fixture.contract.id)).map((v) => v.version), beforeVersions.map((v) => v.version));
       const afterContract = await prisma.contract.findUniqueOrThrow({ where: { id: fixture.contract.id } });
       assert.equal(afterContract.currentVersionId, beforeContract.currentVersionId);
-      assert.equal((await prisma.participant.findUniqueOrThrow({ where: { id: signer.participant.id } })).status, "PENDING");
+      assert.equal((await prisma.participant.findUniqueOrThrow({ where: { id: signer.participant.id } })).status, "VIEWED");
       assert.equal(await prisma.document.count({ where: { organizationId: fixture.org.id } }), 1);
       assert.equal(await prisma.signature.count({ where: { contractId: fixture.contract.id } }), 0);
       assert.equal(await prisma.signatureEvidence.count({ where: { signature: { contractId: fixture.contract.id } } }), 0);
@@ -437,7 +437,7 @@ test("TUN2-8: chained signatures, concurrency, atomicity and errors", async (t) 
         signing.sign(signer.token, signPayload(signer)),
         (error: any) => error.statusCode === 422 && error.code === "UNREADABLE_PDF"
       );
-      assert.equal((await prisma.participant.findUniqueOrThrow({ where: { id: signer.participant.id } })).status, "PENDING");
+      assert.equal((await prisma.participant.findUniqueOrThrow({ where: { id: signer.participant.id } })).status, "VIEWED");
       assert.equal(await prisma.document.count({ where: { organizationId: fixture.org.id } }), 1);
       assert.equal((await versions(fixture.contract.id)).length, 1);
       assert.deepEqual(await listSignedKeys(fixture.org.id, fixture.contract.id), []);

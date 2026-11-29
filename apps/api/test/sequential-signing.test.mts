@@ -589,7 +589,7 @@ test("TUN2-10: sequential signing invitations and completion", async (t) => {
       assert.equal((await inviteJobsFor(fixture, ["Second"])).length, 0);
       assert.equal(
         (await prisma.participant.findUniqueOrThrow({ where: { id: fixture.participants.First.id } })).status,
-        "PENDING"
+        "VIEWED"
       );
       const contract = await prisma.contract.findUniqueOrThrow({ where: { id: fixture.contract.id } });
       assert.equal(contract.status, "SENT");
