@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { validate } from "../../middleware/validate";
 import { requireOrganization } from "../../middleware/require-org";
+import { resendInvitationLimiter } from "../../middleware/rate-limit";
 import { sendPdfAttachment } from "../../middleware/pdf-response";
 import { ContractService } from "./contract.service";
 
@@ -26,6 +27,11 @@ const ListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   status: z.string().optional(),
+});
+
+const ResendParamsSchema = z.object({
+  id: z.string().cuid(),
+  participantId: z.string().cuid(),
 });
 
 router.post("/", validate(CreateSchema), async (req, res, next) => {
@@ -96,6 +102,26 @@ router.post("/:id/send", async (req, res, next) => {
     next(error);
   }
 });
+
+router.post(
+  "/:id/participants/:participantId/resend",
+  validate(ResendParamsSchema, "params"),
+  resendInvitationLimiter,
+  async (req, res, next) => {
+    try {
+      const result = await service.resendInvitation(
+        req.user!.organizationId,
+        req.params.id as string,
+        req.params.participantId as string,
+        req.user!.sub,
+        req.ip
+      );
+      res.json(result);
+    } catch (error) {
+      next(error);
+    }
+  }
+);
 
 router.post("/:id/cancel", async (req, res, next) => {
   try {

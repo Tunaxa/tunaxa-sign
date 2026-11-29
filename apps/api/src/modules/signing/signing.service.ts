@@ -8,12 +8,18 @@ import { AuditService } from "../audit/audit.service";
 import {
   queueInvitationEmails,
   recordInvitationAudit,
-  type Invitation,
 } from "../contracts/contract.service";
+import {
+  ACTION_PARTICIPANT_TYPES,
+  assertSigningTurn,
+  revokeUnsignedParticipantSessions,
+  type Invitation,
+} from "./signing-session.helpers";
+
+export { revokeUnsignedParticipantSessions };
 
 const SESSION_EXPIRY_HOURS = 72;
 const MAX_SIGN_ATTEMPTS = 3;
-const ACTION_PARTICIPANT_TYPES: Array<"SIGNER" | "APPROVER"> = ["SIGNER", "APPROVER"];
 
 const auditService = new AuditService();
 
@@ -31,24 +37,6 @@ const storage = new StorageClient({
   secretKey: process.env.STORAGE_SECRET_KEY || "minioadmin",
   useSSL: process.env.STORAGE_USE_SSL === "true",
 });
-
-export async function revokeUnsignedParticipantSessions(
-  client: Prisma.TransactionClient,
-  contractId: string
-) {
-  const now = new Date();
-  await client.signingSession.updateMany({
-    where: {
-      completedAt: null,
-      expiresAt: { gt: now },
-      participant: {
-        contractId,
-        status: { not: "SIGNED" },
-      },
-    },
-    data: { expiresAt: now },
-  });
-}
 
 export class SigningService {
   private async createSessionRecord(
@@ -80,26 +68,6 @@ export class SigningService {
     });
 
     return { created: true, token, expiresAt };
-  }
-
-  private async assertSigningTurn(
-    client: Prisma.TransactionClient | typeof prisma,
-    contractId: string,
-    signingOrder: number
-  ) {
-    const earlierSigner = await client.participant.findFirst({
-      where: {
-        contractId,
-        type: { in: ACTION_PARTICIPANT_TYPES },
-        signingOrder: { lt: signingOrder },
-        status: { not: "SIGNED" },
-      },
-      select: { id: true },
-    });
-
-    if (earlierSigner) {
-      throw new ConflictError("It is not your turn to sign yet");
-    }
   }
 
   async createSession(contractId: string, participantId: string) {
@@ -487,7 +455,7 @@ export class SigningService {
       throw new BadRequestError("fieldX and fieldY are required to sign a PDF");
     }
 
-    await this.assertSigningTurn(
+    await assertSigningTurn(
       prisma,
       session.participant.contractId,
       session.participant.signingOrder
@@ -586,7 +554,7 @@ export class SigningService {
             throw new ConflictError("Participant has already signed");
           }
 
-          await this.assertSigningTurn(tx, contract.id, session.participant.signingOrder);
+          await assertSigningTurn(tx, contract.id, session.participant.signingOrder);
 
           const latest = await tx.contractVersion.findFirst({
             where: { contractId: contract.id },
