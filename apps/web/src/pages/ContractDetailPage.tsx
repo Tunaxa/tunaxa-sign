@@ -6,7 +6,11 @@ import {
   useCancelContract,
   useDeleteParticipant,
   useUpdateParticipant,
+  useDownloadContractPdf,
+  useDownloadCertificate,
+  useContractAudit,
   type Participant,
+  type AuditTimelineItem,
 } from "@/hooks/use-contracts";
 import { ParticipantModal } from "@/components/contracts/ParticipantModal";
 import { SendConfirmModal } from "@/components/contracts/SendConfirmModal";
@@ -34,6 +38,11 @@ import {
   Eye,
   AlertTriangle,
   Users,
+  Download,
+  RotateCw,
+  Globe,
+  Mail,
+  FilePlus,
 } from "lucide-react";
 
 export function ContractDetailPage() {
@@ -43,6 +52,19 @@ export function ContractDetailPage() {
   const cancelContract = useCancelContract();
   const deleteParticipant = useDeleteParticipant();
   const updateParticipant = useUpdateParticipant();
+
+  // Downloads (AXS-018)
+  const downloadPdf = useDownloadContractPdf();
+  const downloadCert = useDownloadCertificate();
+
+  // Real Audit Trail (AXS-019)
+  const {
+    data: auditData,
+    isLoading: isAuditLoading,
+    error: auditError,
+    refetch: refetchAudit,
+    isFetching: isAuditFetching,
+  } = useContractAudit(id!);
 
   // Participant Modal States
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -88,6 +110,7 @@ export function ContractDetailPage() {
   }
 
   const isDraft = contract.status === "DRAFT";
+  const isCompleted = contract.status === "COMPLETED";
   const sortedParticipants = [...contract.participants].sort(
     (a, b) => (a.signingOrder ?? 0) - (b.signingOrder ?? 0)
   );
@@ -105,6 +128,30 @@ export function ContractDetailPage() {
   );
   const hasSigner = signers.length > 0;
   const canSend = hasDocument && hasSigner;
+
+  const handleDownloadPdf = async () => {
+    try {
+      setActionError(null);
+      await downloadPdf.mutateAsync({
+        contractId: contract.id,
+        filename: `${contract.title.replace(/[^a-zA-Z0-9_-]/g, "_")}_signe.pdf`,
+      });
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : "Erreur lors du téléchargement du PDF signé.");
+    }
+  };
+
+  const handleDownloadCertificate = async () => {
+    try {
+      setActionError(null);
+      await downloadCert.mutateAsync({
+        contractId: contract.id,
+        filename: `certificat_${contract.title.replace(/[^a-zA-Z0-9_-]/g, "_")}.pdf`,
+      });
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : "Erreur lors du téléchargement du certificat.");
+    }
+  };
 
   const getSendTooltip = () => {
     if (!hasDocument && !hasSigner) {
@@ -218,6 +265,161 @@ export function ContractDetailPage() {
     }
   };
 
+  // Audit events formatting & configuration helper (AXS-019)
+  const getAuditEventMeta = (type: string) => {
+    switch (type) {
+      case "contract.created":
+        return {
+          title: "Contrat créé",
+          description: "Brouillon initialisé et document scellé",
+          badge: "Création",
+          badgeClass: "bg-blue-50 text-blue-700 border-blue-200/60",
+          icon: FilePlus,
+          iconBg: "bg-blue-100 text-blue-600",
+        };
+      case "contract.sent":
+        return {
+          title: "Contrat envoyé pour signature",
+          description: "Circuit de signature déclenché et invitations transmises",
+          badge: "Envoi",
+          badgeClass: "bg-indigo-50 text-indigo-700 border-indigo-200/60",
+          icon: Send,
+          iconBg: "bg-indigo-100 text-indigo-600",
+        };
+      case "participant.invited":
+        return {
+          title: "Invitation transmise au signataire",
+          description: "Jeton de session sécurisé délivré au signataire par email",
+          badge: "Invitation",
+          badgeClass: "bg-sky-50 text-sky-700 border-sky-200/60",
+          icon: Mail,
+          iconBg: "bg-sky-100 text-sky-600",
+        };
+      case "contract.viewed":
+      case "signing_session.viewed":
+      case "document.viewed":
+        return {
+          title: "Document consulté",
+          description: "Ouverture du document par un participant",
+          badge: "Consultation",
+          badgeClass: "bg-purple-50 text-purple-700 border-purple-200/60",
+          icon: Eye,
+          iconBg: "bg-purple-100 text-purple-600",
+        };
+      case "contract.signed":
+      case "signature.created":
+      case "participant.signed":
+        return {
+          title: "Signature apposée",
+          description: "Signature électronique qualifiée apposée sur le document",
+          badge: "Signé",
+          badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200/60",
+          icon: PenTool,
+          iconBg: "bg-emerald-100 text-emerald-600",
+        };
+      case "contract.completed":
+        return {
+          title: "Contrat scellé et finalisé",
+          description: "Toutes les signatures requises ont été collectées avec succès",
+          badge: "Terminé",
+          badgeClass: "bg-emerald-100 text-emerald-800 border-emerald-300",
+          icon: CheckCircle2,
+          iconBg: "bg-emerald-600 text-white",
+        };
+      case "certificate.generated":
+        return {
+          title: "Certificat de conformité émis",
+          description: "Certificat d'achèvement eIDAS généré avec horodatage qualifié",
+          badge: "Certificat",
+          badgeClass: "bg-teal-50 text-teal-700 border-teal-200/60",
+          icon: FileCheck,
+          iconBg: "bg-teal-100 text-teal-700",
+        };
+      case "contract.cancelled":
+        return {
+          title: "Contrat annulé",
+          description: "Le contrat a été annulé par l'initiateur",
+          badge: "Annulé",
+          badgeClass: "bg-red-50 text-red-700 border-red-200/60",
+          icon: XCircle,
+          iconBg: "bg-red-100 text-red-600",
+        };
+      case "contract.rejected":
+        return {
+          title: "Refus de signer",
+          description: "Un signataire a refusé d'apposer sa signature",
+          badge: "Refusé",
+          badgeClass: "bg-amber-50 text-amber-700 border-amber-200/60",
+          icon: AlertTriangle,
+          iconBg: "bg-amber-100 text-amber-600",
+        };
+      default:
+        return {
+          title: type.replace(".", " "),
+          description: "Événement de conformité enregistré",
+          badge: "Audit",
+          badgeClass: "bg-slate-100 text-slate-700 border-slate-200",
+          icon: ShieldCheck,
+          iconBg: "bg-slate-100 text-slate-600",
+        };
+    }
+  };
+
+  // Compile full ordered timeline from backend audit events or synthesis (AXS-019)
+  const timelineEvents: AuditTimelineItem[] = [];
+  if (auditData?.data && auditData.data.length > 0) {
+    timelineEvents.push(...auditData.data);
+  }
+
+  // Ensure initial contract creation event is visible in the timeline
+  const hasCreation = timelineEvents.some((e) => e.type === "contract.created");
+  if (!hasCreation && contract) {
+    timelineEvents.unshift({
+      id: `init-creation-${contract.id}`,
+      type: "contract.created",
+      timestamp: contract.createdAt,
+      actor: {
+        id: contract.creator.id,
+        name: `${contract.creator.firstName} ${contract.creator.lastName}`,
+        email: contract.creator.email,
+      },
+      ipAddress: null,
+    });
+  }
+
+  // Ensure sent event is in timeline if contract.sentAt exists but wasn't in audit_events
+  const hasSent = timelineEvents.some((e) => e.type === "contract.sent");
+  if (!hasSent && contract.sentAt) {
+    timelineEvents.push({
+      id: `contract-sent-${contract.id}`,
+      type: "contract.sent",
+      timestamp: contract.sentAt,
+      actor: {
+        id: contract.creator.id,
+        name: `${contract.creator.firstName} ${contract.creator.lastName}`,
+        email: contract.creator.email,
+      },
+      ipAddress: null,
+    });
+  }
+
+  // Ensure completed event is in timeline if contract.completedAt exists but wasn't in audit_events
+  const hasCompleted = timelineEvents.some((e) => e.type === "contract.completed");
+  if (!hasCompleted && contract.completedAt) {
+    timelineEvents.push({
+      id: `contract-completed-${contract.id}`,
+      type: "contract.completed",
+      timestamp: contract.completedAt,
+      actor: null,
+      ipAddress: null,
+    });
+  }
+
+  // Sort chronologically ascending
+  timelineEvents.sort(
+    (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+  );
+
   return (
     <div className="space-y-6">
       {/* Back button */}
@@ -291,6 +493,28 @@ export function ContractDetailPage() {
                 leftIcon={<XCircle size={15} />}
               >
                 Annuler
+              </Button>
+            </div>
+          )}
+
+          {/* Action buttons (only in COMPLETED state - AXS-018) */}
+          {isCompleted && (
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Button
+                variant="primary"
+                onClick={handleDownloadPdf}
+                loading={downloadPdf.isPending}
+                leftIcon={<Download size={15} />}
+              >
+                Télécharger le PDF signé
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={handleDownloadCertificate}
+                loading={downloadCert.isPending}
+                leftIcon={<FileCheck size={15} />}
+              >
+                Télécharger le certificat
               </Button>
             </div>
           )}
@@ -592,70 +816,142 @@ export function ContractDetailPage() {
             )}
           </Card>
 
-          {/* Cryptographic Audit Trail */}
+          {/* Cryptographic Audit Trail (AXS-019) */}
           <Card padding="md">
-            <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100">
-              <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-                <ShieldCheck size={18} className="text-emerald-600" />
-                Journal des Événements & Preuves Cryptographiques
-              </h2>
-              <span className="text-[11px] font-medium text-emerald-600 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200/50">
-                eIDAS Conforme
-              </span>
-            </div>
-
-            <div className="space-y-3">
-              <div className="flex items-start gap-3 text-xs">
-                <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 font-bold">
-                  1
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5 pb-3.5 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
+                  <ShieldCheck size={18} />
                 </div>
                 <div>
-                  <p className="font-semibold text-slate-900">Brouillon de contrat créé</p>
-                  <p className="text-slate-500 text-[11px]">
-                    Initié par {contract.creator.firstName} {contract.creator.lastName} ({contract.creator.email})
-                  </p>
-                  <p className="text-slate-400 text-[10px] mt-0.5">
-                    {format(new Date(contract.createdAt), "PPpp")}
+                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    Journal des Événements & Piste d'Audit
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Preuves cryptographiques et horodatage eIDAS qualifié
                   </p>
                 </div>
               </div>
 
-              {contract.sentAt && (
-                <div className="flex items-start gap-3 text-xs">
-                  <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-600 font-bold">
-                    2
-                  </div>
-                  <div>
-                    <p className="font-semibold text-slate-900">Invitations aux signataires transmises</p>
-                    <p className="text-slate-500 text-[11px]">Jetons de session sécurisés générés et notifiés</p>
-                    <p className="text-slate-400 text-[10px] mt-0.5">
-                      {format(new Date(contract.sentAt), "PPpp")}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {contract.completedAt && (
-                <div className="flex items-start gap-3 text-xs">
-                  <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-600 font-bold">
-                    ✓
-                  </div>
-                  <div>
-                    <p className="font-semibold text-slate-900">Contrat entièrement scellé et signé</p>
-                    <p className="text-slate-500 text-[11px]">Certificat de conformité émis avec horodatage qualifié</p>
-                    <p className="text-slate-400 text-[10px] mt-0.5">
-                      {format(new Date(contract.completedAt), "PPpp")}
-                    </p>
-                  </div>
-                </div>
-              )}
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200/60">
+                  {timelineEvents.length} événement{timelineEvents.length > 1 ? "s" : ""}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => refetchAudit()}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
+                  title="Actualiser la piste d'audit"
+                  aria-label="Actualiser"
+                >
+                  <RotateCw size={14} className={isAuditFetching ? "animate-spin text-brand-600" : ""} />
+                </button>
+              </div>
             </div>
+
+            {/* Audit Content */}
+            {isAuditLoading ? (
+              <div className="space-y-4 py-2">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="flex items-start gap-3 animate-pulse">
+                    <div className="h-6 w-6 rounded-full bg-slate-200 shrink-0" />
+                    <div className="flex-1 space-y-2">
+                      <div className="h-3 w-40 bg-slate-200 rounded" />
+                      <div className="h-2.5 w-60 bg-slate-100 rounded" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : auditError ? (
+              <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between">
+                <span>Erreur lors du chargement de la piste d'audit.</span>
+                <button
+                  type="button"
+                  onClick={() => refetchAudit()}
+                  className="font-semibold underline text-red-800 hover:text-red-950"
+                >
+                  Réessayer
+                </button>
+              </div>
+            ) : timelineEvents.length === 0 ? (
+              <div className="text-center py-8 text-xs text-slate-500">
+                Aucun événement d'audit enregistré.
+              </div>
+            ) : (
+              <div className="relative pl-6 space-y-6 before:absolute before:left-3 before:top-2 before:bottom-2 before:w-0.5 before:bg-slate-200/80">
+                {timelineEvents.map((event, idx) => {
+                  const meta = getAuditEventMeta(event.type);
+                  const Icon = meta.icon;
+                  const eventDate = new Date(event.timestamp);
+                  const utcFormatted = format(eventDate, "dd MMM yyyy 'à' HH:mm:ss") + " UTC";
+
+                  return (
+                    <div key={event.id || idx} className="relative group">
+                      {/* Timeline Dot with sequence number / icon */}
+                      <div
+                        className={`absolute -left-[30px] flex h-6 w-6 items-center justify-center rounded-full border-2 border-white shadow-2xs font-bold text-[10px] ${meta.iconBg}`}
+                        title={`Événement #${idx + 1}`}
+                      >
+                        <Icon size={12} />
+                      </div>
+
+                      {/* Event Details Card */}
+                      <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 hover:border-slate-300 hover:shadow-xs transition-all space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-xs text-slate-900">
+                              {meta.title}
+                            </span>
+                            <span
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${meta.badgeClass}`}
+                            >
+                              {meta.badge}
+                            </span>
+                          </div>
+                          {/* Date UTC (AXS-019) */}
+                          <span
+                            className="text-[11px] font-medium text-slate-500 flex items-center gap-1 shrink-0"
+                            title={`Timestamp ISO: ${event.timestamp}`}
+                          >
+                            <Clock size={12} className="text-slate-400" />
+                            {utcFormatted}
+                          </span>
+                        </div>
+
+                        <p className="text-xs text-slate-600">
+                          {meta.description}
+                        </p>
+
+                        {/* Actor & IP Metadata footer (AXS-019) */}
+                        <div className="flex flex-wrap items-center justify-between pt-2 border-t border-slate-100 text-[11px] text-slate-500 gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-slate-400">Acteur :</span>
+                            <span className="font-semibold text-slate-800 truncate">
+                              {event.actor?.name || event.actor?.email
+                                ? `${event.actor.name || ""} (${event.actor.email || ""})`.trim()
+                                : "Système AXA Sign (Automatique)"}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="inline-flex items-center gap-1 font-mono text-[10px] text-slate-600 bg-slate-50 px-2 py-0.5 rounded border border-slate-200">
+                              <Globe size={11} className="text-slate-400" />
+                              {event.ipAddress ? `IP: ${event.ipAddress}` : "IP: Sécurisée"}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </Card>
         </div>
 
         {/* Right Column: Document Card & Metadata Overview */}
         <div className="space-y-6">
-          {/* Document Card (AXS-017) */}
+          {/* Document Card (AXS-017 & AXS-018) */}
           <Card padding="md">
             <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-100">
               <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
@@ -700,6 +996,32 @@ export function ContractDetailPage() {
                     <p className="text-[10px] font-mono text-slate-600 bg-slate-100/70 px-2 py-1 rounded truncate border border-slate-200/50 select-all" title={latestVersion.sha256}>
                       {latestVersion.sha256}
                     </p>
+                  </div>
+                )}
+
+                {/* Direct downloads when completed (AXS-018) */}
+                {isCompleted && (
+                  <div className="pt-2 border-t border-slate-100 flex flex-col gap-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={handleDownloadPdf}
+                      loading={downloadPdf.isPending}
+                      leftIcon={<Download size={14} />}
+                      className="w-full justify-center"
+                    >
+                      Télécharger le PDF signé
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleDownloadCertificate}
+                      loading={downloadCert.isPending}
+                      leftIcon={<FileCheck size={14} />}
+                      className="w-full justify-center text-xs"
+                    >
+                      Télécharger le certificat
+                    </Button>
                   </div>
                 )}
               </div>

@@ -116,6 +116,52 @@ class ApiClient {
     return this.request<T>(path, { method: 'DELETE' });
   }
 
+  async download(path: string, fallbackFilename: string = "document.pdf"): Promise<void> {
+    const headers: Record<string, string> = {};
+    if (this.token) {
+      headers["Authorization"] = `Bearer ${this.token}`;
+    }
+
+    const response = await fetch(`${API_BASE}${path}`, {
+      method: "GET",
+      headers,
+    });
+
+    if (response.status === 401) {
+      const refreshed = await this._tryRefresh();
+      if (refreshed) {
+        return this.download(path, fallbackFilename);
+      }
+      this._forceLogout();
+      throw new Error("Session expirée. Veuillez vous reconnecter.");
+    }
+
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({ error: "Échec du téléchargement" }));
+      throw new Error(error.error || error.message || `Erreur HTTP ${response.status}`);
+    }
+
+    // Extract filename from Content-Disposition header if available
+    const disposition = response.headers.get("Content-Disposition");
+    let filename = fallbackFilename;
+    if (disposition) {
+      const match = disposition.match(/filename=["']?([^"';]+)["']?/i);
+      if (match && match[1]) {
+        filename = match[1].trim();
+      }
+    }
+
+    const blob = await response.blob();
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.URL.revokeObjectURL(url);
+  }
+
   upload<T>(
     path: string,
     formData: FormData,

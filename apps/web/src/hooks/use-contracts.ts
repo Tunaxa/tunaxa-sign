@@ -202,3 +202,81 @@ export function useDeleteParticipant() {
     },
   });
 }
+
+// ─── AXS-018: Downloads ────────────────────────────────────────────────────────
+
+export function useDownloadContractPdf() {
+  return useMutation({
+    mutationFn: async ({
+      contractId,
+      filename,
+    }: {
+      contractId: string;
+      filename?: string;
+    }) => {
+      await api.download(
+        `/contracts/${contractId}/download`,
+        filename || `contrat-${contractId}.pdf`
+      );
+    },
+  });
+}
+
+export function useDownloadCertificate() {
+  return useMutation({
+    mutationFn: async ({
+      contractId,
+      filename,
+    }: {
+      contractId: string;
+      filename?: string;
+    }) => {
+      await api.download(
+        `/certificates/contracts/${contractId}/download`,
+        filename || `certificat-${contractId}.pdf`
+      );
+    },
+  });
+}
+
+// ─── AXS-019: Real Audit Trail ────────────────────────────────────────────────
+
+export interface AuditTimelineActor {
+  id?: string;
+  name?: string;
+  email?: string;
+}
+
+export interface AuditTimelineItem {
+  id: string;
+  type: string;
+  timestamp: string;
+  actor: AuditTimelineActor | null;
+  ipAddress?: string | null;
+}
+
+export interface ContractAuditResponse {
+  data: AuditTimelineItem[];
+  pagination: {
+    total: number;
+    page: number;
+    limit: number;
+    pages: number;
+  };
+}
+
+export function useContractAudit(
+  contractId: string,
+  params?: { page?: number; limit?: number }
+) {
+  const query = new URLSearchParams();
+  query.set("contractId", contractId);
+  if (params?.page) query.set("page", String(params.page));
+  if (params?.limit) query.set("limit", String(params.limit));
+
+  return useQuery<ContractAuditResponse>({
+    queryKey: ["contract-audit", contractId, params],
+    queryFn: () => api.get<ContractAuditResponse>(`/audit?${query.toString()}`),
+    enabled: !!contractId,
+  });
+}
