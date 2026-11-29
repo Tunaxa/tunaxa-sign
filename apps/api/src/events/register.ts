@@ -1,6 +1,6 @@
 import { eventBus, type DomainEvent } from "@axa-sign/events";
 import { emailQueue, webhookQueue } from "@axa-sign/queue";
-import { contractCompletedEmail } from "@axa-sign/notifications";
+import { contractCompletedEmail, contractDeclinedEmail } from "@axa-sign/notifications";
 import prisma from "@axa-sign/database";
 import type { CertificateService } from "../modules/certificates/certificate.service";
 
@@ -9,6 +9,52 @@ import type { CertificateService } from "../modules/certificates/certificate.ser
  * Registered once at API boot.
  */
 export function registerEventHandlers(certificateService: CertificateService) {
+  eventBus.on("contract.declined", async (event) => {
+    const contract = await prisma.contract.findUnique({
+      where: { id: event.contractId },
+      include: {
+        creator: true,
+        participants: true,
+      },
+    });
+    const participant = contract?.participants.find((item) => item.id === event.participantId);
+
+    if (contract && participant) {
+      const { subject, html } = contractDeclinedEmail({
+        recipientName: `${contract.creator.firstName} ${contract.creator.lastName}`,
+        contractTitle: contract.title,
+        signerName: participant.name,
+        reason: event.reason || "",
+      });
+
+      const notification = await prisma.notification.create({
+        data: {
+          type: "CONTRACT_DECLINED",
+          channel: "EMAIL",
+          subject,
+          body: html,
+          organizationId: contract.organizationId,
+          deliveries: {
+            create: { recipientEmail: contract.creator.email },
+          },
+        },
+        include: { deliveries: true },
+      });
+
+      await emailQueue.add(
+        "send",
+        {
+          to: contract.creator.email,
+          subject,
+          html,
+          notificationId: notification.deliveries[0].id,
+        },
+        { attempts: 3 }
+      );
+    }
+
+    await emitWebhook(event, event.organizationId);
+  });
   // ── Contract sent → webhook (sessions and invites are created by ContractService.send) ──
   eventBus.on("contract.sent", async (event) => {
     await emitWebhook(event, event.organizationId);

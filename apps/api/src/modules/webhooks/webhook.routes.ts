@@ -3,6 +3,7 @@ import { z } from "zod";
 import { validate } from "../../middleware/validate";
 import { requireOrganization } from "../../middleware/require-org";
 import { WebhookService } from "./webhook.service";
+import { WEBHOOK_EVENT_TYPES } from "@axa-sign/shared";
 
 const router = Router();
 const service = new WebhookService();
@@ -11,7 +12,7 @@ router.use(requireOrganization);
 
 const CreateSchema = z.object({
   url: z.string().url(),
-  events: z.array(z.string()).min(1),
+  events: z.array(z.enum(WEBHOOK_EVENT_TYPES)).min(1),
 });
 
 router.post("/endpoints", validate(CreateSchema), async (req, res, next) => {
