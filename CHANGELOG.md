@@ -23,6 +23,8 @@ All notable changes to this project will be documented in this file.
 - TUN2-2: Replace the `db:push` development workflow with Prisma migrations and remove the `db:push` scripts.
 - TUN2-8: Chain each signature into a new contract version so later signers sign the latest sealed PDF instead of the original document.
 - TUN2-10: Invitations are now sequential by signingOrder; VIEWER and CC no longer receive signing links.
+- TUN2-85: Hash audit events with a canonical JSON serialization (sorted keys, `undefined` → `null`) so append and verification use the same bytes.
+- TUN2-85: Audit events written before this change used the previous serialization and will no longer verify; re-baseline development data (no production data is affected).
 
 ### Fixed
 
@@ -34,12 +36,14 @@ All notable changes to this project will be documented in this file.
 - TUN2-81: Scope standalone documents to their organization; applying the new `add_document_organization_id` migration is required.
 - TUN2-10: Enforce sequential signing order with completion exactly once per contract.
 - TUN2-83: Serialize audit appends per organization with an explicit sequence; applying the new `add_audit_event_sequence` migration is required.
+- TUN2-85: Make `verifyAuditChain` recompute every event's stored-content hash with its stored `previousHash` in addition to checking chain links, reporting the first failing index in `brokenAt`.
 
 ### Security
 
 - TUN2-81: Return 404 for cross-organization document reads, downloads and deletes; applying the new `add_document_organization_id` migration is required.
 - TUN2-8: Prevent concurrent signers from overwriting earlier signatures and fail signing when coordinates are missing, the PDF is unreadable, or sealing/storage fails instead of recording evidence-only success.
 - TUN2-83: Give each organization's audit chain a deterministic order and prevent concurrent appends from forking it; applying the new `add_audit_event_sequence` migration is required.
+- TUN2-85: Detect in-place tampering of audit event content (`type`, `data`, `organizationId`, `contractId`, `userId`, `ipAddress`, `userAgent`) that previously passed verification because only `previousHash` links were checked.
 
 ### Known gaps
 
