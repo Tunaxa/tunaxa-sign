@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -20,7 +18,6 @@ if (existsSync(envPath)) {
   process.loadEnvFile(envPath);
 }
 
-const { getRedisConnection } = await import("@axa-sign/queue");
 const { app } = await import("../src/app.js");
 const {
   loginLimiter,
@@ -29,23 +26,7 @@ const {
 } = await import("../src/middleware/rate-limit.js");
 const { AuthService } = await import("../src/modules/auth/auth.service.js");
 const { SigningService } = await import("../src/modules/signing/signing.service.js");
-
-async function startServer() {
-  const server = http.createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  return {
-    baseUrl: `http://127.0.0.1:${port}`,
-    close: async () => {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) =>
-        server.close((err) => (err ? reject(err) : resolve()))
-      );
-      const redis = getRedisConnection();
-      await redis.quit().catch(() => redis.disconnect());
-    },
-  };
-}
+const { startServer } = await import("./helpers/start-server.mjs");
 
 function resetIpKeys(ips: string[]) {
   for (const ip of ips) {
@@ -55,7 +36,7 @@ function resetIpKeys(ips: string[]) {
 }
 
 test("AXS-012: public route rate limiting", async (t) => {
-  const server = await startServer();
+  const server = await startServer(app);
   t.after(() => server.close());
 
   t.mock.method(SigningService.prototype, "getSession", async () => ({
