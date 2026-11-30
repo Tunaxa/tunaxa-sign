@@ -17,6 +17,18 @@ export function sha256(data: string | Buffer): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
+/**
+ * Masks every exactly-64-character hexadecimal token (for example a signing
+ * token in a URL) by keeping its first 4 characters and replacing the rest
+ * with "...". Non-token text is returned unchanged. This is intentionally
+ * format-agnostic so it can be applied to paths, query strings and referrers.
+ */
+export function maskHexTokens(text: string): string {
+  return text.replace(/(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])/g, (token) => {
+    return `${token.slice(0, 4)}...`;
+  });
+}
+
 export function paginate(page: number = 1, limit: number = 20) {
   const safePage = Math.max(1, page);
   const safeLimit = Math.min(Math.max(1, limit), 100);
