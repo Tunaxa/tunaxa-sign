@@ -1,7 +1,16 @@
 import { useParams } from "react-router-dom";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { FileText, CheckCircle, Pen, ArrowLeft, MousePointerClick } from "lucide-react";
+import {
+  FileText,
+  CheckCircle,
+  Pen,
+  ArrowLeft,
+  MousePointerClick,
+  XCircle,
+  AlertTriangle,
+  AlertCircle,
+} from "lucide-react";
 import { DocumentViewer, type Placement } from "./components/DocumentViewer";
 import { SignaturePad } from "./components/SignaturePad";
 import { renderTypedSignature } from "./lib/signature";
@@ -12,13 +21,24 @@ interface ParticipantInfo {
   id: string;
   name: string;
   email: string;
-  contract?: { id: string; title: string | null };
+  status?: string;
+  declinedReason?: string | null;
+  contract?: { id: string; title: string | null; status?: string };
 }
 
 interface SessionResponse {
-  session: { id: string; status: string };
+  id?: string;
+  status?: string;
   participant: ParticipantInfo;
 }
+
+const DECLINE_CATEGORIES = [
+  "Désaccord avec les termes du document",
+  "Erreur sur mon identité ou mes coordonnées",
+  "Document incomplet ou erroné",
+  "Délai expiré / Demande annulée",
+  "Autre motif",
+] as const;
 
 async function fetchSession(token: string): Promise<SessionResponse> {
   const res = await fetch(`${API_BASE}/signing/session/${token}`);
@@ -36,6 +56,19 @@ async function authenticateSession(token: string) {
   return res.json();
 }
 
+async function declineSession(token: string, reason: string) {
+  const res = await fetch(`${API_BASE}/signing/session/${token}/decline`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || "Échec de l'enregistrement du refus");
+  }
+  return res.json();
+}
+
 async function signDocument(
   token: string,
   data: { type: string; imageData?: string; page?: number; fieldX?: number; fieldY?: number }
@@ -49,16 +82,22 @@ async function signDocument(
   return res.json();
 }
 
-type Step = "loading" | "view" | "sign" | "complete" | "error";
+type Step = "loading" | "view" | "sign" | "complete" | "declined" | "error";
 
 export function SigningPage() {
   const { token } = useParams<{ token: string }>();
+  const queryClient = useQueryClient();
   const [step, setStep] = useState<Step>("loading");
   const [signatureType, setSignatureType] = useState<"DRAWN" | "TYPED">("TYPED");
   const [typedName, setTypedName] = useState("");
   const [drawnData, setDrawnData] = useState<string | null>(null);
   const [placement, setPlacement] = useState<Placement | null>(null);
   const [error, setError] = useState("");
+  const [isDeclineModalOpen, setIsDeclineModalOpen] = useState(false);
+  const [declineCategory, setDeclineCategory] = useState<string>(DECLINE_CATEGORIES[0]);
+  const [declineDetail, setDeclineDetail] = useState("");
+  const [declineError, setDeclineError] = useState("");
+  const [declineRecordedReason, setDeclineRecordedReason] = useState("");
   const dimsRef = useRef<{ width: number; height: number } | null>(null);
   const placementSetRef = useRef(false);
 
@@ -70,8 +109,56 @@ export function SigningPage() {
   });
 
   useEffect(() => {
-    if (session) setStep("view");
+    if (session) {
+      if (
+        session.participant?.status === "DECLINED" ||
+        session.participant?.contract?.status === "DECLINED"
+      ) {
+        if (session.participant?.declinedReason) {
+          setDeclineRecordedReason(session.participant.declinedReason);
+        }
+        setStep("declined");
+      } else {
+        setStep((prev) => (prev === "loading" ? "view" : prev));
+      }
+    }
   }, [session]);
+
+  const declineMutation = useMutation({
+    mutationFn: () => {
+      const detail = declineDetail.trim();
+      const fullReason = detail ? `${declineCategory} : ${detail}` : declineCategory;
+      return declineSession(token!, fullReason);
+    },
+    onSuccess: (res) => {
+      const detail = declineDetail.trim();
+      const fullReason =
+        res?.declinedReason || (detail ? `${declineCategory} : ${detail}` : declineCategory);
+      setDeclineRecordedReason(fullReason);
+      setIsDeclineModalOpen(false);
+      setDeclineError("");
+      queryClient.setQueryData<SessionResponse | undefined>(
+        ["signing-session", token],
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                participant: {
+                  ...prev.participant,
+                  status: "DECLINED",
+                  declinedReason: fullReason,
+                },
+              }
+            : prev
+      );
+      setStep("declined");
+    },
+    onError: (err: unknown) => {
+      setDeclineError(
+        err instanceof Error ? err.message : "Erreur lors de l'enregistrement du refus."
+      );
+    },
+  });
 
   const authenticateMutation = useMutation({
     mutationFn: () => authenticateSession(token!),
@@ -190,6 +277,17 @@ export function SigningPage() {
                 >
                   {authenticateMutation.isPending ? "Authenticating..." : "Review & Sign"}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeclineError("");
+                    setIsDeclineModalOpen(true);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-red-200 bg-red-50/70 px-4 py-2.5 text-sm font-medium text-red-700 hover:bg-red-100 transition-colors"
+                >
+                  <XCircle size={16} />
+                  Refuser de signer
+                </button>
                 <p className="text-xs text-gray-400 text-center">
                   By continuing you agree your signature applies to the document shown.
                 </p>
@@ -299,6 +397,19 @@ export function SigningPage() {
                     <CheckCircle size={16} />
                   </button>
                 </div>
+
+                <button
+                  type="button"
+                  disabled={signMutation.isPending}
+                  onClick={() => {
+                    setDeclineError("");
+                    setIsDeclineModalOpen(true);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-500 hover:text-red-600 py-1.5 transition-colors"
+                >
+                  <XCircle size={14} />
+                  Refuser de signer ce document
+                </button>
               </div>
             </aside>
           </div>
@@ -314,7 +425,117 @@ export function SigningPage() {
             <p className="text-sm text-gray-400 mt-4">You can close this window.</p>
           </div>
         )}
+
+        {step === "declined" && (
+          <div className="max-w-lg mx-auto px-4 py-16">
+            <div className="rounded-2xl border border-red-200 bg-white p-8 text-center shadow-sm">
+              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-red-50 text-red-600 mb-5">
+                <XCircle size={36} />
+              </div>
+              <h2 className="text-xl font-bold text-slate-900">
+                Vous avez refusé de signer ce document
+              </h2>
+              <p className="text-sm text-slate-600 mt-2">
+                Le contrat <span className="font-semibold text-slate-800">{contractTitle}</span> a été marqué comme <span className="font-semibold text-red-700">Refusé (DECLINED)</span> et l&apos;expéditeur en a été informé.
+              </p>
+              {declineRecordedReason && (
+                <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4 text-left text-xs text-slate-700">
+                  <span className="block font-semibold text-slate-500 uppercase tracking-wider text-[10px] mb-1">
+                    Motif enregistré
+                  </span>
+                  {declineRecordedReason}
+                </div>
+              )}
+              <p className="text-xs text-slate-400 mt-6">
+                Vous pouvez fermer cette fenêtre en toute sécurité.
+              </p>
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Decline Modal (AXS-029) */}
+      {isDeclineModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-slate-100">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-red-50 text-red-600 mb-3">
+              <AlertTriangle size={24} />
+            </div>
+            <h3 className="text-base font-bold text-center text-slate-900">
+              Refuser de signer le document
+            </h3>
+            <p className="text-xs text-center text-slate-500 mt-1 mb-4">
+              Cette action interrompra immédiatement le processus de signature pour l&apos;ensemble des signataires et passera le contrat en statut DECLINED.
+            </p>
+
+            {declineError && (
+              <div className="mb-4 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+                <AlertCircle size={15} className="shrink-0" />
+                <span>{declineError}</span>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Motif principal <span className="text-red-500">*</span>
+                </label>
+                <select
+                  value={declineCategory}
+                  onChange={(e) => setDeclineCategory(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-brand-500"
+                >
+                  {DECLINE_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Explication détaillée <span className="text-red-500">*</span>
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={500}
+                  value={declineDetail}
+                  onChange={(e) => setDeclineDetail(e.target.value)}
+                  placeholder="Précisez la raison de votre refus (minimum 5 caractères)..."
+                  className="w-full rounded-xl border border-slate-200 p-3 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                />
+                <span className="text-[10px] text-slate-400">
+                  {declineDetail.trim().length} / 500 caractères (min. 5)
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setIsDeclineModalOpen(false)}
+                disabled={declineMutation.isPending}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={declineMutation.isPending || declineDetail.trim().length < 5}
+                onClick={() => declineMutation.mutate()}
+                className="rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-red-700 disabled:opacity-40"
+              >
+                {declineMutation.isPending ? "Enregistrement..." : "Confirmer le refus définitif"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Footer */}
       <footer className="text-center py-4 text-xs text-gray-400 border-t">
