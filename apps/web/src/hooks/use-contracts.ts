@@ -15,6 +15,20 @@ export interface Contract {
     email: string;
     status: string;
   }>;
+  versions?: Array<{
+    id: string;
+    version: number;
+    sha256: string;
+    documentId: string;
+    isCurrent: boolean;
+    createdAt: string;
+    document?: {
+      id: string;
+      name: string;
+      size: number;
+      mimeType?: string;
+    };
+  }>;
   creator: {
     id: string;
     firstName: string;
@@ -91,6 +105,31 @@ export function useCancelContract() {
     onSuccess: (_, contractId) => {
       queryClient.invalidateQueries({ queryKey: ["contracts"] });
       queryClient.invalidateQueries({ queryKey: ["contract", contractId] });
+    },
+  });
+}
+
+export function useReplaceContractDocument() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({
+      contractId,
+      file,
+      onProgress,
+    }: {
+      contractId: string;
+      file: File;
+      onProgress?: (percent: number) => void;
+    }) => {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("contractId", contractId);
+      return api.upload<{ id: string; contractVersion?: unknown }>("/documents", formData, onProgress);
+    },
+    onSuccess: (_, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["contracts"] });
+      queryClient.invalidateQueries({ queryKey: ["contract", variables.contractId] });
     },
   });
 }
