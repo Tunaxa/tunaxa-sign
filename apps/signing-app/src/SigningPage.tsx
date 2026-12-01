@@ -1,7 +1,7 @@
 import { useParams } from "react-router-dom";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { FileText, CheckCircle, Pen, ArrowLeft, MousePointerClick } from "lucide-react";
+import { FileText, CheckCircle, Pen, ArrowLeft, MousePointerClick, Calendar, User } from "lucide-react";
 import { DocumentViewer, type Placement } from "./components/DocumentViewer";
 import { SignaturePad } from "./components/SignaturePad";
 import { renderTypedSignature } from "./lib/signature";
@@ -70,20 +70,25 @@ export function SigningPage() {
   });
 
   useEffect(() => {
-    if (session) setStep("view");
-  }, [session]);
+    if (session) {
+      setStep("view");
+      if (session.participant?.name && !typedName) {
+        setTypedName(session.participant.name);
+      }
+    }
+  }, [session, typedName]);
 
   const authenticateMutation = useMutation({
     mutationFn: () => authenticateSession(token!),
     onSuccess: () => {
       setStep("sign");
       setError("");
-      // Default placement one page 1 (bottom-centre) so signing works immediately.
+      // Default placement on page 1 (bottom-centre) so signing & auto-scroll work immediately.
       if (!placementSetRef.current && dimsRef.current) {
         setPlacement({
           page: 1,
-          x: dimsRef.current.width / 2 - 80,
-          y: dimsRef.current.height * 0.9,
+          x: Math.max(24, dimsRef.current.width / 2 - 90),
+          y: dimsRef.current.height * 0.84,
         });
         placementSetRef.current = true;
       }
@@ -201,16 +206,26 @@ export function SigningPage() {
         {step === "sign" && (
           <div className="lg:flex">
             <div className="lg:flex-1 lg:max-w-[calc(100%-360px)] overflow-auto">
-              <div className="flex items-center gap-2 px-6 pt-4 text-sm text-gray-500">
-                <MousePointerClick size={16} className="text-brand-500" />
-                {placement
-                  ? "Click anywhere on the document to reposition your signature."
-                  : "Click on the document to place your signature."}
+              <div className="mx-6 mt-4 flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-800">
+                <div className="flex items-center gap-2">
+                  <MousePointerClick size={16} className="text-blue-600 shrink-0" />
+                  <span>
+                    {placement
+                      ? "La zone « Signez ici » a été positionnée automatiquement. Cliquez sur la page si vous souhaitez la déplacer."
+                      : "Chargement de la zone de signature..."}
+                  </span>
+                </div>
+                {placement && (
+                  <span className="shrink-0 rounded bg-white px-2 py-0.5 font-semibold text-blue-900 shadow-sm">
+                    Page {placement.page}
+                  </span>
+                )}
               </div>
               <DocumentViewer
                 url={documentUrl}
                 mode="place"
                 placement={placement}
+                signerName={participant?.name}
                 onPlace={setPlacement}
                 onLoaded={(_, dims) => {
                   const firstLoad = dimsRef.current === null;
@@ -218,8 +233,8 @@ export function SigningPage() {
                   if (firstLoad && !placementSetRef.current) {
                     setPlacement({
                       page: 1,
-                      x: dims.width / 2 - 80,
-                      y: dims.height * 0.9,
+                      x: Math.max(24, dims.width / 2 - 90),
+                      y: dims.height * 0.84,
                     });
                     placementSetRef.current = true;
                   }
@@ -229,6 +244,30 @@ export function SigningPage() {
             <aside className="lg:w-[360px] shrink-0 bg-white lg:border-l border-gray-200 p-6 lg:min-h-[calc(100vh-65px)]">
               <div className="lg:sticky lg:top-20 space-y-5">
                 <h2 className="text-xl font-semibold">{contractTitle}</h2>
+
+                {/* Signer identity and date next to signature (AXS-031) */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span className="inline-flex items-center gap-1.5">
+                      <User size={13} className="text-slate-400" /> Signataire
+                    </span>
+                    <span className="font-semibold text-slate-900 truncate max-w-[180px]">
+                      {participant?.name || typedName}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Calendar size={13} className="text-slate-400" /> Date de signature
+                    </span>
+                    <span className="font-semibold text-slate-900">
+                      {new Intl.DateTimeFormat("fr-FR", {
+                        day: "2-digit",
+                        month: "2-digit",
+                        year: "numeric",
+                      }).format(new Date())}
+                    </span>
+                  </div>
+                </div>
 
                 {/* Signature type selector */}
                 <div className="flex gap-3">
