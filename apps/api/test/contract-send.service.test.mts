@@ -3,6 +3,7 @@ import test from "node:test";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { AuditEvent } from "@axa-sign/domain";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..", "..");
@@ -13,7 +14,9 @@ if (existsSync(envPath)) {
 
 const { default: prisma } = await import("@axa-sign/database");
 const { hashToken } = await import("@axa-sign/shared");
+const { verifyAuditChain } = await import("@axa-sign/domain");
 const { emailQueue, getRedisConnection } = await import("@axa-sign/queue");
+const { AuditService } = await import("../src/modules/audit/audit.service.js");
 const { ContractService } = await import(
   "../src/modules/contracts/contract.service.js"
 );
@@ -134,14 +137,39 @@ test("TUN2-79: contract send creates sessions, steps and invites", async (t) => 
         2
       );
 
-      const updated = await service.send(
-        organization.id,
-        contract.id,
-        user.id
+      const originalAdd = emailQueue.add.bind(emailQueue);
+      const queuedAfterCommit: string[] = [];
+      const queueAdd = t.mock.method(
+        emailQueue,
+        "add",
+        async (name, data, options) => {
+          const committedContract = await prisma.contract.findUniqueOrThrow({
+            where: { id: contract.id },
+          });
+          const committedAuditEvents = await prisma.auditEvent.findMany({
+            where: { contractId: contract.id },
+            orderBy: { sequence: "asc" },
+          });
+          assert.equal(committedContract.status, "SENT");
+          assert.deepEqual(
+            committedAuditEvents.map((event) => event.type),
+            ["contract.sent", "participant.invited"]
+          );
+          queuedAfterCommit.push(data.to);
+          return originalAdd(name, data, options);
+        }
       );
+      const updated = await (async () => {
+        try {
+          return await service.send(organization.id, contract.id, user.id);
+        } finally {
+          queueAdd.mock.restore();
+        }
+      })();
 
       assert.equal(updated.status, "SENT");
       assert.ok(updated.sentAt);
+      assert.deepEqual(queuedAfterCommit, [signer.email]);
 
       const sessions = await prisma.signingSession.findMany({
         where: { participantId: { in: [signer.id, approver.id] } },
@@ -221,11 +249,29 @@ test("TUN2-79: contract send creates sessions, steps and invites", async (t) => 
       }
 
       const auditEvents = await prisma.auditEvent.findMany({
-        where: { contractId: contract.id, type: "contract.sent" },
+        where: { contractId: contract.id },
+        orderBy: { sequence: "asc" },
       });
-      assert.equal(auditEvents.length, 1);
+      assert.deepEqual(
+        auditEvents.map((event) => event.type),
+        ["contract.sent", "participant.invited"]
+      );
+      assert.deepEqual(
+        auditEvents.map((event) => event.sequence),
+        [1, 2]
+      );
       assert.equal(auditEvents[0].userId, user.id);
-    });
+      assert.equal(auditEvents[1].userId, user.id);
+      assert.deepEqual(auditEvents[1].data, {
+        participantId: signer.id,
+        signingOrder: signer.signingOrder,
+      });
+      assert.equal(
+        verifyAuditChain(auditEvents as unknown as AuditEvent[]).isValid,
+        true
+      );
+      }
+    );
 
     await t.test("rejects a contract without a current document", async () => {
       const contract = await createContract(
@@ -469,6 +515,104 @@ test("TUN2-79: contract send creates sessions, steps and invites", async (t) => 
         0
       );
     });
+
+    await t.test(
+      "rolls back send and queues no email when an invitation audit fails",
+      async (sendTestContext) => {
+        const contract = await createContract(
+          organization.id,
+          user.id,
+          `TUN2-79 audit failure ${suffix}`
+        );
+        await attachVersion(
+          organization.id,
+          contract.id,
+          user.id,
+          `${suffix}-audit-failure`,
+          documentIds
+        );
+        const signer = await addParticipant(
+          contract.id,
+          `${suffix}-audit-failure`,
+          "SIGNER",
+          1
+        );
+        const notificationsBefore = await prisma.notification.count({
+          where: {
+            organizationId: organization.id,
+            type: "CONTRACT_INVITATION",
+          },
+        });
+        const originalRecordEvent = AuditService.prototype.recordEvent;
+        const auditService = new AuditService();
+        const auditCalls: Array<{ type: string; hasTransaction: boolean }> = [];
+        const mockAudit = sendTestContext.mock.method(
+          AuditService.prototype,
+          "recordEvent",
+          async (event, tx) => {
+            auditCalls.push({ type: event.type, hasTransaction: Boolean(tx) });
+            if (event.type === "participant.invited") {
+              throw new Error("Forced invitation audit failure");
+            }
+            return originalRecordEvent.call(auditService, event, tx);
+          }
+        );
+
+        try {
+          await assert.rejects(
+            () => service.send(organization.id, contract.id, user.id),
+            /Forced invitation audit failure/
+          );
+        } finally {
+          mockAudit.mock.restore();
+        }
+
+        assert.deepEqual(auditCalls, [
+          { type: "contract.sent", hasTransaction: true },
+          { type: "participant.invited", hasTransaction: true },
+        ]);
+        const after = await prisma.contract.findUniqueOrThrow({
+          where: { id: contract.id },
+        });
+        assert.equal(after.status, "DRAFT");
+        assert.equal(after.sentAt, null);
+        assert.equal(
+          await prisma.signingSession.count({
+            where: { participantId: signer.id },
+          }),
+          0
+        );
+        assert.equal(
+          await prisma.signingStep.count({
+            where: { contractId: contract.id },
+          }),
+          0
+        );
+        assert.equal(
+          await prisma.auditEvent.count({ where: { contractId: contract.id } }),
+          0
+        );
+        assert.equal(
+          await prisma.notification.count({
+            where: {
+              organizationId: organization.id,
+              type: "CONTRACT_INVITATION",
+            },
+          }),
+          notificationsBefore
+        );
+        const invitationJobs = await emailQueue.getJobs(
+          ["waiting", "active", "completed", "delayed", "paused", "failed"],
+          0,
+          1000,
+          true
+        );
+        assert.equal(
+          invitationJobs.some((job) => job.data?.to === signer.email),
+          false
+        );
+      }
+    );
   } finally {
     try {
       const notifications =

@@ -256,8 +256,10 @@ test("TUN2-83: audit appends are serialized per organization", { timeout: 120000
       );
       assert.equal(sends.length, 8);
       const { events, trail } = await readChain(org.id);
-      assert.equal(events.length, 8);
-      assertSequences(events, 8);
+      assert.equal(events.length, 16);
+      assertSequences(events, 16);
+      assert.equal(events.filter((event) => event.type === "contract.sent").length, 8);
+      assert.equal(events.filter((event) => event.type === "participant.invited").length, 8);
       assert.equal(trail.isValid, true);
     });
 

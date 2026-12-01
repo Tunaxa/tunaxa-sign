@@ -26,6 +26,9 @@ const { app } = await import("../src/app.js");
 const { AuditService } = await import("../src/modules/audit/audit.service.js");
 const { DocumentService } = await import("../src/modules/documents/document.service.js");
 const { SigningService } = await import("../src/modules/signing/signing.service.js");
+const { DEFAULT_TEST_SIGNATURE_PLACEMENT } = await import(
+  "./helpers/signing-placement.helper.mts"
+);
 
 const SIGNATURE_DATA =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6X1uAAAAABJRU5ErkJggg==";
@@ -266,7 +269,11 @@ await test("AXS-020: legal consent recording, idempotency, signing gate, and aud
     for (const s of sessions) {
       await signingService.recordConsent(s.token, "127.0.0.1", "chained-agent");
       await signingService.authenticate(s.token, "127.0.0.1", "chained-agent");
-      await signingService.sign(s.token, { type: "DRAWN", imageData: SIGNATURE_DATA });
+      await signingService.sign(s.token, {
+        type: "DRAWN",
+        imageData: SIGNATURE_DATA,
+        ...DEFAULT_TEST_SIGNATURE_PLACEMENT,
+      });
     }
     const updated = await prisma.contract.findUniqueOrThrow({ where: { id: contract.id } });
     assert.equal(updated.status, "COMPLETED");

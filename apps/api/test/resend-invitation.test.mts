@@ -543,4 +543,335 @@ await test("AXS-022: resend invitation lifecycle, security, concurrency, and rat
     const blockedBody = (await blocked.json()) as { code: string };
     assert.equal(blockedBody.code, "RATE_LIMIT_EXCEEDED");
   }
+
+  await t.test(
+    "AXS-022: rolls back a real resend audit insert when commit fails",
+    async (testContext) => {
+      const { org, user, accessToken } = await seedOrgAndUser("audit-rollback");
+      const { contract, participants } = await seedContractWithParticipants(
+        org.id,
+        user.id,
+        "audit-rollback",
+        [{ type: "SIGNER", signingOrder: 1 }]
+      );
+      const target = participants[0];
+      testContext.after(() => resendInvitationLimiter.resetKey(target.id));
+
+      const suffix = generateToken(8);
+      const auditSequence = `axs022_audit_xid_${suffix}`;
+      const sessionSequence = `axs022_session_xid_${suffix}`;
+      const auditCaptureFunction = `axs022_capture_audit_xid_${suffix}`;
+      const sessionCaptureFunction = `axs022_capture_session_xid_${suffix}`;
+      const failCommitFunction = `axs022_fail_resend_commit_${suffix}`;
+      const auditCaptureTrigger = `axs022_capture_audit_${suffix}`;
+      const sessionCaptureTrigger = `axs022_capture_session_${suffix}`;
+      const failCommitTrigger = `axs022_fail_resend_${suffix}`;
+
+      const jobsBefore = await emailQueue.getJobs(
+        ["waiting", "active", "completed", "delayed", "paused", "failed"],
+        0,
+        1000,
+        true
+      );
+      const beforeJobIds = new Set(jobsBefore.map((job) => job.id));
+      const oldSession = await prisma.signingSession.findFirstOrThrow({
+        where: { participantId: target.id },
+      });
+
+      try {
+        await prisma.$executeRawUnsafe(`CREATE SEQUENCE "${auditSequence}"`);
+        await prisma.$executeRawUnsafe(`CREATE SEQUENCE "${sessionSequence}"`);
+        await prisma.$executeRawUnsafe(`
+          CREATE FUNCTION "${auditCaptureFunction}"() RETURNS trigger AS $$
+          BEGIN
+            IF NEW."organizationId" = TG_ARGV[0]
+              AND NEW.type = 'participant.invitation_resent' THEN
+              PERFORM setval(TG_ARGV[1]::regclass, txid_current());
+            END IF;
+            RETURN NEW;
+          END;
+          $$ LANGUAGE plpgsql
+        `);
+        await prisma.$executeRawUnsafe(`
+          CREATE FUNCTION "${sessionCaptureFunction}"() RETURNS trigger AS $$
+          BEGIN
+            IF NEW."participantId" = TG_ARGV[0]
+              AND NEW."expiresAt" IS DISTINCT FROM OLD."expiresAt" THEN
+              PERFORM setval(TG_ARGV[1]::regclass, txid_current());
+            END IF;
+            RETURN NEW;
+          END;
+          $$ LANGUAGE plpgsql
+        `);
+        await prisma.$executeRawUnsafe(`
+          CREATE FUNCTION "${failCommitFunction}"() RETURNS trigger AS $$
+          BEGIN
+            IF NEW."organizationId" = TG_ARGV[0]
+              AND NEW.type = 'participant.invitation_resent' THEN
+              RAISE EXCEPTION 'AXS-022 forced failure after resend audit insert';
+            END IF;
+            RETURN NULL;
+          END;
+          $$ LANGUAGE plpgsql
+        `);
+        await prisma.$executeRawUnsafe(`
+          CREATE TRIGGER "${auditCaptureTrigger}"
+          BEFORE INSERT ON "audit_events"
+          FOR EACH ROW EXECUTE FUNCTION "${auditCaptureFunction}"(
+            '${org.id}', '${auditSequence}'
+          )
+        `);
+        await prisma.$executeRawUnsafe(`
+          CREATE TRIGGER "${sessionCaptureTrigger}"
+          BEFORE UPDATE OF "expiresAt" ON "signing_sessions"
+          FOR EACH ROW EXECUTE FUNCTION "${sessionCaptureFunction}"(
+            '${target.id}', '${sessionSequence}'
+          )
+        `);
+        await prisma.$executeRawUnsafe(`
+          CREATE CONSTRAINT TRIGGER "${failCommitTrigger}"
+          AFTER INSERT ON "audit_events"
+          DEFERRABLE INITIALLY DEFERRED
+          FOR EACH ROW EXECUTE FUNCTION "${failCommitFunction}"('${org.id}')
+        `);
+
+        const response = await fetch(
+          `${baseUrl}/api/v1/contracts/${contract.id}/participants/${target.id}/resend`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "X-Forwarded-For": "198.51.100.16",
+            },
+          }
+        );
+        assert.equal(response.status, 500);
+
+        const [auditTransaction] = await prisma.$queryRawUnsafe<
+          Array<{ last_value: bigint; is_called: boolean }>
+        >(`SELECT last_value, is_called FROM "${auditSequence}"`);
+        const [sessionTransaction] = await prisma.$queryRawUnsafe<
+          Array<{ last_value: bigint; is_called: boolean }>
+        >(`SELECT last_value, is_called FROM "${sessionSequence}"`);
+        assert.equal(auditTransaction.is_called, true);
+        assert.equal(sessionTransaction.is_called, true);
+        assert.equal(
+          auditTransaction.last_value,
+          sessionTransaction.last_value,
+          "The real audit writer must use the transaction that revoked the old session"
+        );
+
+        assert.equal(
+          await prisma.auditEvent.count({
+            where: {
+              contractId: contract.id,
+              type: "participant.invitation_resent",
+            },
+          }),
+          0
+        );
+        const sessionsAfter = await prisma.signingSession.findMany({
+          where: { participantId: target.id },
+        });
+        assert.equal(sessionsAfter.length, 1);
+        assert.equal(sessionsAfter[0].id, oldSession.id);
+        assert.ok(sessionsAfter[0].expiresAt > new Date());
+
+        const oldSessionResponse = await fetch(
+          `${baseUrl}/api/v1/signing/session/${target.token}`,
+          { headers: { "X-Forwarded-For": "198.51.100.16" } }
+        );
+        assert.equal(oldSessionResponse.status, 200);
+
+        const jobsAfter = await emailQueue.getJobs(
+          ["waiting", "active", "completed", "delayed", "paused", "failed"],
+          0,
+          1000,
+          true
+        );
+        assert.equal(
+          jobsAfter.some(
+            (job) =>
+              !beforeJobIds.has(job.id) && job.data?.to === target.email
+          ),
+          false
+        );
+      } finally {
+        await prisma.$executeRawUnsafe(
+          `DROP TRIGGER IF EXISTS "${failCommitTrigger}" ON "audit_events"`
+        );
+        await prisma.$executeRawUnsafe(
+          `DROP TRIGGER IF EXISTS "${auditCaptureTrigger}" ON "audit_events"`
+        );
+        await prisma.$executeRawUnsafe(
+          `DROP TRIGGER IF EXISTS "${sessionCaptureTrigger}" ON "signing_sessions"`
+        );
+        await prisma.$executeRawUnsafe(
+          `DROP FUNCTION IF EXISTS "${failCommitFunction}"()`
+        );
+        await prisma.$executeRawUnsafe(
+          `DROP FUNCTION IF EXISTS "${auditCaptureFunction}"()`
+        );
+        await prisma.$executeRawUnsafe(
+          `DROP FUNCTION IF EXISTS "${sessionCaptureFunction}"()`
+        );
+        await prisma.$executeRawUnsafe(
+          `DROP SEQUENCE IF EXISTS "${auditSequence}"`
+        );
+        await prisma.$executeRawUnsafe(
+          `DROP SEQUENCE IF EXISTS "${sessionSequence}"`
+        );
+      }
+    }
+  );
+
+  await t.test(
+    "AXS-022: rejects malformed and missing participant IDs without writes",
+    async (testContext) => {
+      const { org, user, accessToken } = await seedOrgAndUser("participant-ids");
+      const { contract, participants } = await seedContractWithParticipants(
+        org.id,
+        user.id,
+        "participant-ids",
+        [{ type: "SIGNER", signingOrder: 1 }]
+      );
+      const target = participants[0];
+      testContext.after(() => resendInvitationLimiter.resetKey(target.id));
+
+      const sessionsBefore = await prisma.signingSession.findMany({
+        where: { participantId: target.id },
+        orderBy: { id: "asc" },
+      });
+      const auditCountBefore = await prisma.auditEvent.count({
+        where: { contractId: contract.id },
+      });
+      const jobsBefore = await emailQueue.getJobs(
+        ["waiting", "active", "completed", "delayed", "paused", "failed"],
+        0,
+        1000,
+        true
+      );
+      const beforeJobIds = new Set(jobsBefore.map((job) => job.id));
+
+      const malformedResponse = await fetch(
+        `${baseUrl}/api/v1/contracts/${contract.id}/participants/not-a-cuid/resend`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "X-Forwarded-For": "198.51.100.17",
+          },
+        }
+      );
+      assert.equal(malformedResponse.status, 400);
+
+      const missingParticipantId = `${target.id.slice(0, -1)}${
+        target.id.endsWith("0") ? "1" : "0"
+      }`;
+      assert.equal(
+        await prisma.participant.findUnique({
+          where: { id: missingParticipantId },
+        }),
+        null
+      );
+      const missingResponse = await fetch(
+        `${baseUrl}/api/v1/contracts/${contract.id}/participants/${missingParticipantId}/resend`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "X-Forwarded-For": "198.51.100.17",
+          },
+        }
+      );
+      assert.equal(missingResponse.status, 404);
+
+      assert.deepEqual(
+        await prisma.signingSession.findMany({
+          where: { participantId: target.id },
+          orderBy: { id: "asc" },
+        }),
+        sessionsBefore
+      );
+      assert.equal(
+        await prisma.auditEvent.count({ where: { contractId: contract.id } }),
+        auditCountBefore
+      );
+      const jobsAfter = await emailQueue.getJobs(
+        ["waiting", "active", "completed", "delayed", "paused", "failed"],
+        0,
+        1000,
+        true
+      );
+      assert.equal(
+        jobsAfter.some(
+          (job) => !beforeJobIds.has(job.id) && job.data?.to === target.email
+        ),
+        false
+      );
+    }
+  );
+
+  await t.test(
+    "AXS-022: resend queues only after session and audit commit",
+    async (testContext) => {
+      const { org, user } = await seedOrgAndUser("commit-boundary");
+      const { contract, participants } = await seedContractWithParticipants(
+        org.id,
+        user.id,
+        "commit-boundary",
+        [{ type: "SIGNER", signingOrder: 1 }]
+      );
+      const target = participants[0];
+      testContext.after(() => resendInvitationLimiter.resetKey(target.id));
+      const oldSession = await prisma.signingSession.findFirstOrThrow({
+        where: { participantId: target.id },
+      });
+
+      const originalAdd = emailQueue.add.bind(emailQueue);
+      const queuedTo: string[] = [];
+      const queueAdd = testContext.mock.method(
+        emailQueue,
+        "add",
+        async (name, data, options) => {
+          const activeSessions = await prisma.signingSession.findMany({
+            where: {
+              participantId: target.id,
+              completedAt: null,
+              expiresAt: { gt: new Date() },
+            },
+          });
+          const oldSessionAfter = await prisma.signingSession.findUniqueOrThrow({
+            where: { id: oldSession.id },
+          });
+          const auditEvents = await prisma.auditEvent.findMany({
+            where: {
+              contractId: contract.id,
+              type: "participant.invitation_resent",
+            },
+          });
+
+          assert.equal(activeSessions.length, 1);
+          assert.notEqual(activeSessions[0].id, oldSession.id);
+          assert.ok(oldSessionAfter.expiresAt <= new Date());
+          assert.equal(auditEvents.length, 1);
+          queuedTo.push(data.to);
+          return originalAdd(name, data, options);
+        }
+      );
+
+      try {
+        const result = await new ContractService().resendInvitation(
+          org.id,
+          contract.id,
+          target.id,
+          user.id
+        );
+        assert.equal(result.participantId, target.id);
+        assert.deepEqual(queuedTo, [target.email]);
+      } finally {
+        queueAdd.mock.restore();
+      }
+    }
+  );
 });

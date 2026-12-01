@@ -15,7 +15,7 @@ if (existsSync(envPath)) {
 
 const { default: prisma } = await import("@axa-sign/database");
 const { generateToken, hashToken, DECLINE_REASON_MAX_LENGTH, sha256 } = await import("@axa-sign/shared");
-const { emailQueue, webhookQueue } = await import("@axa-sign/queue");
+const { emailQueue, webhookQueue, getRedisConnection } = await import("@axa-sign/queue");
 const { contractDeclinedEmail } = await import("@axa-sign/notifications");
 const { PDFDocument } = await import("pdf-lib");
 const { createStorageClient, STORAGE_FOLDERS } = await import("@axa-sign/storage");
@@ -27,6 +27,7 @@ const { registerEventHandlers } = await import("../src/events/register.js");
 registerEventHandlers(new CertificateService());
 
 const createdOrgIds: string[] = [];
+const createdStorageKeys: string[] = [];
 const storage = createStorageClient();
 
 async function seedFixture(label: string, signerCount = 1) {
@@ -65,6 +66,7 @@ async function seedFixture(label: string, signerCount = 1) {
   const pdfBytes = Buffer.from(await pdf.save());
   const storageKey = `${STORAGE_FOLDERS.ORIGINAL}/${org.id}/${contract.id}/source.pdf`;
   await storage.upload(storageKey, pdfBytes, "application/pdf");
+  createdStorageKeys.push(storageKey);
 
   const document = await prisma.document.create({
     data: {
@@ -270,31 +272,64 @@ await test("AXS-021: signed participant cannot decline and concurrent declines a
   assert.equal(results[0].declinedReason, results[1].declinedReason);
 });
 
-await test("AXS-021: decline and last-sign concurrency leaves one terminal state", async () => {
-  const fixture = await seedFixture("decline-vs-sign");
-  const signing = new SigningService();
+await test(
+  "AXS-021: decline and last-sign concurrency leaves one terminal state",
+  { timeout: 120000 },
+  async () => {
+    const signing = new SigningService();
 
-  await signing.recordConsent(fixture.sessions[0].token, "127.0.0.1", "test-agent");
-  await prisma.signingSession.update({
-    where: { participantId: fixture.participants[0].id },
-    data: { authenticatedAt: new Date() },
-  });
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const fixture = await seedFixture(`decline-vs-sign-${attempt}`);
+      const session = fixture.sessions[0];
+      await signing.recordConsent(session.token, "127.0.0.1", "test-agent");
+      const authenticated = await prisma.signingSession.updateMany({
+        where: { participantId: session.participantId },
+        data: { authenticatedAt: new Date() },
+      });
+      assert.equal(authenticated.count, 1);
 
-  const outcomes = await Promise.allSettled([
-    signing.decline(fixture.sessions[0].token, "I decline"),
-    signing.sign(fixture.sessions[0].token, { type: "TYPED", fieldX: 10, fieldY: 10 }),
-  ]);
-  assert.equal(outcomes.filter((item) => item.status === "fulfilled").length, 1);
+      const outcomes = await Promise.allSettled([
+        signing.decline(session.token, "I decline"),
+        signing.sign(session.token, {
+          type: "TYPED",
+          fieldX: 10,
+          fieldY: 10,
+        }),
+      ]);
+      assert.equal(
+        outcomes.filter((item) => item.status === "fulfilled").length,
+        1,
+        `attempt ${attempt + 1}: expected exactly one winner`
+      );
+      const rejected = outcomes.find((item) => item.status === "rejected");
+      assert.equal(
+        (rejected as PromiseRejectedResult).reason?.statusCode,
+        409,
+        `attempt ${attempt + 1}: expected a conflict for the losing operation`
+      );
 
-  const contract = await prisma.contract.findUniqueOrThrow({ where: { id: fixture.contract.id } });
-  assert.ok(contract.status === "DECLINED" || contract.status === "COMPLETED");
-  if (contract.status === "COMPLETED") {
-    assert.equal(
-      await prisma.auditEvent.count({ where: { contractId: fixture.contract.id, type: "contract.declined" } }),
-      0
-    );
+      const contract = await prisma.contract.findUniqueOrThrow({
+        where: { id: fixture.contract.id },
+      });
+      assert.ok(
+        contract.status === "DECLINED" || contract.status === "COMPLETED",
+        `attempt ${attempt + 1}: unexpected terminal status ${contract.status}`
+      );
+      if (contract.status === "COMPLETED") {
+        assert.equal(
+          await prisma.auditEvent.count({
+            where: {
+              contractId: fixture.contract.id,
+              type: "contract.declined",
+            },
+          }),
+          0,
+          `attempt ${attempt + 1}: completed contract has decline audit`
+        );
+      }
+    }
   }
-});
+);
 
 await test("AXS-021: decline email sanitizes user text", () => {
   const email = contractDeclinedEmail({
@@ -311,6 +346,13 @@ await test("AXS-021: decline email sanitizes user text", () => {
 
 test.after(async () => {
   await prisma.organization.deleteMany({ where: { id: { in: createdOrgIds } } });
+  for (const storageKey of createdStorageKeys) {
+    await storage.delete(storageKey).catch(() => undefined);
+  }
   await emailQueue.obliterate({ force: true });
   await webhookQueue.obliterate({ force: true });
+  await emailQueue.close().catch(() => undefined);
+  await webhookQueue.close().catch(() => undefined);
+  await getRedisConnection().quit().catch(() => undefined);
+  await prisma.$disconnect();
 });

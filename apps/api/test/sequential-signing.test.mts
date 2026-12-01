@@ -434,10 +434,23 @@ test("TUN2-10: sequential signing invitations and completion", async (t) => {
         ]);
         assert.equal((await sessionsFor(fixture, ["C"])).length, 1, `run ${run}: duplicate session`);
         assert.equal((await inviteJobsFor(fixture, ["C"])).length, 1, `run ${run}: duplicate email`);
-        const audit = await prisma.auditEvent.count({
-          where: { contractId: fixture.contract.id, type: "participant.invited" },
+        const invitationAudits = await prisma.auditEvent.findMany({
+          where: {
+            contractId: fixture.contract.id,
+            type: "participant.invited",
+          },
         });
-        assert.equal(audit, 1, `run ${run}: duplicate audit`);
+        assert.equal(
+          invitationAudits.filter(
+            (event) =>
+              typeof event.data === "object" &&
+              event.data !== null &&
+              "participantId" in event.data &&
+              event.data.participantId === fixture.participants.C.id
+          ).length,
+          1,
+          `run ${run}: duplicate audit`
+        );
       }
     });
 

@@ -1,4 +1,4 @@
-import prisma from "@axa-sign/database";
+import prisma, { type Prisma } from "@axa-sign/database";
 import {
   NotFoundError,
   BadRequestError,
@@ -103,18 +103,23 @@ export async function queueInvitationEmails(
 
 export async function recordInvitationAudit(
   invitations: Invitation[],
-  context: { organizationId: string; contractId: string }
+  context: { organizationId: string; contractId: string; userId?: string },
+  tx?: Prisma.TransactionClient
 ): Promise<void> {
   for (const invitation of invitations) {
-    await auditService.recordEvent({
-      type: "participant.invited",
-      organizationId: context.organizationId,
-      contractId: context.contractId,
-      data: {
-        participantId: invitation.participant.id,
-        signingOrder: invitation.participant.signingOrder,
+    await auditService.recordEvent(
+      {
+        type: "participant.invited",
+        organizationId: context.organizationId,
+        contractId: context.contractId,
+        userId: context.userId,
+        data: {
+          participantId: invitation.participant.id,
+          signingOrder: invitation.participant.signingOrder,
+        },
       },
-    });
+      tx
+    );
   }
 }
 
@@ -270,18 +275,27 @@ export class ContractService {
         });
       }
 
-      return tx.contract.findUniqueOrThrow({ where: { id: contractId } });
-    });
+      await auditService.recordEvent(
+        {
+          type: "contract.sent",
+          organizationId,
+          contractId,
+          userId,
+          data: {
+            participantIds: contract.participants.map((p) => p.id),
+            signerCount: signers.length,
+          },
+        },
+        tx
+      );
 
-    await auditService.recordEvent({
-      type: "contract.sent",
-      organizationId,
-      contractId,
-      userId,
-      data: {
-        participantIds: contract.participants.map((p) => p.id),
-        signerCount: signers.length,
-      },
+      await recordInvitationAudit(
+        invitations,
+        { organizationId, contractId, userId },
+        tx
+      );
+
+      return tx.contract.findUniqueOrThrow({ where: { id: contractId } });
     });
 
     await queueInvitationEmails(invitations, {
