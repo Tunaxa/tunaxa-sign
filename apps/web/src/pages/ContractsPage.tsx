@@ -21,16 +21,39 @@ export function ContractsPage() {
   const [statusFilter, setStatusFilter] = useState<string | undefined>();
   const [showCreate, setShowCreate] = useState(false);
   const [newTitle, setNewTitle] = useState("");
+  const [newExpiresAt, setNewExpiresAt] = useState("");
+  const [newMessage, setNewMessage] = useState("");
+  const [createError, setCreateError] = useState<string | null>(null);
 
   const { data, isLoading } = useContracts({ page, status: statusFilter });
   const createContract = useCreateContract();
 
+  const resetCreateForm = () => {
+    setNewTitle("");
+    setNewExpiresAt("");
+    setNewMessage("");
+    setCreateError(null);
+    setShowCreate(false);
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim()) return;
-    await createContract.mutateAsync({ title: newTitle });
-    setNewTitle("");
-    setShowCreate(false);
+    try {
+      setCreateError(null);
+      await createContract.mutateAsync({
+        title: newTitle.trim(),
+        expiresAt: newExpiresAt
+          ? new Date(`${newExpiresAt}T23:59:59.000Z`).toISOString()
+          : undefined,
+        message: newMessage.trim() || undefined,
+      });
+      resetCreateForm();
+    } catch (err: unknown) {
+      setCreateError(
+        err instanceof Error ? err.message : "Erreur lors de la création du contrat."
+      );
+    }
   };
 
   return (
@@ -53,29 +76,86 @@ export function ContractsPage() {
 
       {/* Create modal */}
       {showCreate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-          <div className="bg-white rounded-xl shadow-xl p-6 w-full max-w-md">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white rounded-xl shadow-xl p-6 w-full max-w-lg">
             <h3 className="text-lg font-semibold mb-4">Create Contract</h3>
-            <form onSubmit={handleCreate}>
-              <input
-                type="text"
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-                placeholder="Contract title"
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm mb-4 focus:outline-none focus:ring-2 focus:ring-brand-500"
-                autoFocus
-              />
-              <div className="flex justify-end gap-3">
+            {createError && (
+              <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {createError}
+              </div>
+            )}
+            <form onSubmit={handleCreate} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  Titre du contrat <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder="Contract title"
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+                  required
+                  autoFocus
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="create-contract-expires-at"
+                  className="block text-xs font-semibold text-gray-700 mb-1"
+                >
+                  Date d&apos;expiration <span className="text-gray-400 font-normal">(Optionnel)</span>
+                </label>
+                <input
+                  id="create-contract-expires-at"
+                  type="date"
+                  min={new Date().toISOString().split("T")[0]}
+                  value={newExpiresAt}
+                  onChange={(e) => setNewExpiresAt(e.target.value)}
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+                />
+                <p className="text-[11px] text-gray-400 mt-1">
+                  Par défaut, le contrat expire après 30 jours si aucune date n&apos;est définie.
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="create-contract-message"
+                  className="block text-xs font-semibold text-gray-700 mb-1"
+                >
+                  Message aux signataires <span className="text-gray-400 font-normal">(Optionnel)</span>
+                </label>
+                <textarea
+                  id="create-contract-message"
+                  rows={3}
+                  maxLength={1000}
+                  value={newMessage}
+                  onChange={(e) => setNewMessage(e.target.value)}
+                  placeholder="Message d'accompagnement inclus dans l'invitation par email..."
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 resize-none"
+                />
+                <p className="text-[11px] text-gray-400 mt-0.5 text-right">
+                  {newMessage.length} / 1000
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowCreate(false)}
+                  onClick={resetCreateForm}
                   className="px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 rounded-lg"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={createContract.isPending}
+                  disabled={createContract.isPending || !newTitle.trim()}
                   className="px-4 py-2 text-sm font-medium text-white bg-brand-500 rounded-lg hover:bg-brand-600 disabled:opacity-50"
                 >
                   {createContract.isPending ? "Creating..." : "Create"}

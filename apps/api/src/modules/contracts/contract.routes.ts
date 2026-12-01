@@ -15,11 +15,13 @@ const CreateSchema = z.object({
   templateId: z.string().optional(),
   source: z.enum(["MANUAL", "TEMPLATE", "CRM", "API", "IMPORT"]).default("MANUAL"),
   expiresAt: z.coerce.date().optional(),
+  message: z.string().max(1000).optional(),
 });
 
 const UpdateSchema = z.object({
   title: z.string().min(1).max(255).optional(),
   expiresAt: z.coerce.date().optional(),
+  message: z.string().max(1000).optional(),
 });
 
 const ListQuerySchema = z.object({

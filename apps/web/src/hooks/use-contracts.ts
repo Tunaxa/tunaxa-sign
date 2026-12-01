@@ -7,6 +7,8 @@ export interface Contract {
   status: string;
   source: string;
   createdAt: string;
+  expiresAt?: string | null;
+  message?: string | null;
   sentAt?: string;
   completedAt?: string;
   participants: Array<{
@@ -61,8 +63,12 @@ export function useCreateContract() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (data: { title: string; templateId?: string }) =>
-      api.post<Contract>("/contracts", data),
+    mutationFn: (data: {
+      title: string;
+      expiresAt?: string;
+      message?: string;
+      templateId?: string;
+    }) => api.post<Contract>("/contracts", data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["contracts"] });
     },

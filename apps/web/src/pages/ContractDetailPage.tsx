@@ -2,7 +2,7 @@ import { useParams, Link } from "react-router-dom";
 import { useContract, useSendContract, useCancelContract } from "@/hooks/use-contracts";
 import { cn } from "@/lib/cn";
 import { format } from "date-fns";
-import { ArrowLeft, Send, XCircle, CheckCircle } from "lucide-react";
+import { ArrowLeft, Send, XCircle, CheckCircle, Calendar, MessageSquare } from "lucide-react";
 
 const STATUS_STYLES: Record<string, string> = {
   DRAFT: "bg-gray-100 text-gray-700",
@@ -56,6 +56,39 @@ export function ContractDetailPage() {
           </span>
         </div>
       </div>
+
+      {/* Expiration & Message Metadata (AXS-034) */}
+      {(contract.expiresAt || contract.message) && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+          {contract.expiresAt && (
+            <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-4">
+              <Calendar size={18} className="text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="text-xs font-semibold text-amber-900">
+                  Date d&apos;expiration
+                </p>
+                <p className="text-sm font-medium text-amber-800 mt-0.5">
+                  {format(new Date(contract.expiresAt), "dd MMMM yyyy")}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {contract.message && (
+            <div className="flex items-start gap-3 rounded-xl border border-gray-200 bg-white p-4">
+              <MessageSquare size={18} className="text-brand-500 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-gray-900">
+                  Message aux signataires
+                </p>
+                <p className="text-sm text-gray-600 mt-1 whitespace-pre-wrap break-words">
+                  {contract.message}
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Actions */}
       {contract.status === "DRAFT" && (
