@@ -134,6 +134,7 @@ export class ContractService {
         organizationId,
         createdBy: userId,
         expiresAt: input.expiresAt,
+        message: input.message,
         templateId: input.templateId,
       },
     });

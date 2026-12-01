@@ -26,6 +26,7 @@ export interface Contract {
   currentVersionId?: string;
   createdBy: string;
   expiresAt?: Date;
+  message?: string;
   createdAt: Date;
   sentAt?: Date;
   viewedAt?: Date;
@@ -82,11 +83,13 @@ export const CreateContractSchema = z.object({
   templateId: z.string().optional(),
   source: ContractSource.default("MANUAL"),
   expiresAt: z.coerce.date().optional(),
+  message: z.string().max(1000).optional(),
 });
 
 export const UpdateContractSchema = z.object({
   title: z.string().min(1).max(255).optional(),
   expiresAt: z.coerce.date().optional(),
+  message: z.string().max(1000).optional(),
 });
 
 export type CreateContractInput = z.infer<typeof CreateContractSchema>;
