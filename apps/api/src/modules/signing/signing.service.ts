@@ -3,6 +3,7 @@ import { hashToken, generateToken, generateId, AppError, BadRequestError, NotFou
 import { applySignatures, validatePdf } from "@axa-sign/pdf";
 import { StorageClient, STORAGE_FOLDERS } from "@axa-sign/storage";
 import { eventBus } from "@axa-sign/events";
+import { transitionContract } from "@axa-sign/domain";
 import { AuditService } from "../audit/audit.service";
 import {
   queueInvitationEmails,
@@ -30,6 +31,24 @@ const storage = new StorageClient({
   secretKey: process.env.STORAGE_SECRET_KEY || "minioadmin",
   useSSL: process.env.STORAGE_USE_SSL === "true",
 });
+
+export async function revokeUnsignedParticipantSessions(
+  client: Prisma.TransactionClient,
+  contractId: string
+) {
+  const now = new Date();
+  await client.signingSession.updateMany({
+    where: {
+      completedAt: null,
+      expiresAt: { gt: now },
+      participant: {
+        contractId,
+        status: { not: "SIGNED" },
+      },
+    },
+    data: { expiresAt: now },
+  });
+}
 
 export class SigningService {
   private async createSessionRecord(
@@ -199,6 +218,140 @@ export class SigningService {
     });
   }
 
+  async decline(token: string, reason: string) {
+    const tokenHash = hashToken(token);
+    const session = await prisma.signingSession.findFirst({
+      where: { tokenHash },
+      include: {
+        participant: {
+          include: {
+            contract: true,
+          },
+        },
+      },
+    });
+
+    if (!session) throw new NotFoundError("Signing session");
+
+    const committed = await prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "contracts" WHERE id = ${session.participant.contractId} FOR UPDATE
+      `;
+      if (locked.length !== 1) {
+        throw new NotFoundError("Contract", session.participant.contractId);
+      }
+
+      const participant = await tx.participant.findUniqueOrThrow({
+        where: { id: session.participantId },
+        include: { contract: true },
+      });
+
+      if (participant.status === "DECLINED") {
+        return {
+          participantId: participant.id,
+          status: participant.status,
+          declinedAt: participant.declinedAt,
+          declinedReason: participant.declinedReason,
+          idempotent: true,
+          shouldEmit: false,
+        };
+      }
+
+      if (new Date() > session.expiresAt) {
+        throw new UnauthorizedError("Signing session has expired");
+      }
+
+      if (participant.status === "SIGNED") {
+        throw new ConflictError("A participant who already signed cannot decline");
+      }
+
+      const contract = participant.contract;
+      if (contract.status === "DECLINED") {
+        throw new ConflictError("Contract has already been declined by another participant");
+      }
+
+      if (!["SENT", "VIEWED", "IN_PROGRESS"].includes(contract.status)) {
+        throw new ConflictError(`Contract is ${contract.status} and cannot be declined`);
+      }
+
+      const transition = transitionContract(contract.status, "DECLINED");
+      if (!transition.valid) {
+        throw new ConflictError(transition.error!);
+      }
+
+      const now = new Date();
+      await tx.participant.update({
+        where: { id: participant.id },
+        data: {
+          status: "DECLINED",
+          declinedAt: now,
+          declinedReason: reason,
+        },
+      });
+
+      await tx.contract.update({
+        where: { id: contract.id },
+        data: { status: "DECLINED" },
+      });
+
+      await tx.signingStep.updateMany({
+        where: {
+          contractId: contract.id,
+          status: { in: ["PENDING", "WAITING", "IN_PROGRESS"] },
+        },
+        data: { status: "DECLINED", completedAt: now },
+      });
+
+      await revokeUnsignedParticipantSessions(tx, contract.id);
+
+      await auditService.recordEvent(
+        {
+          type: "contract.declined",
+          organizationId: contract.organizationId,
+          contractId: contract.id,
+          data: {
+            actor: {
+              type: "participant",
+              id: participant.id,
+              name: participant.name,
+              email: participant.email,
+            },
+            reason,
+          },
+        },
+        tx
+      );
+
+      return {
+        participantId: participant.id,
+        status: "DECLINED" as const,
+        declinedAt: now,
+        declinedReason: reason,
+        idempotent: false,
+        shouldEmit: true,
+      };
+    });
+
+    if (committed.shouldEmit) {
+      await eventBus.emit({
+        type: "contract.declined",
+        organizationId: session.participant.contract.organizationId,
+        contractId: session.participant.contractId,
+        participantId: session.participantId,
+        reason,
+        occurredAt: committed.declinedAt!,
+      });
+    }
+
+    return {
+      participantId: committed.participantId,
+      status: committed.status,
+      declinedAt: committed.declinedAt,
+      declinedReason: committed.declinedReason,
+      idempotent: committed.idempotent,
+    };
+  }
+
   async getDocument(token: string) {
     const tokenHash = hashToken(token);
 
@@ -318,6 +471,9 @@ export class SigningService {
     });
 
     if (!session) throw new NotFoundError("Signing session");
+    if (session.participant.contract.status === "DECLINED") {
+      throw new ConflictError("Contract has been declined and cannot be signed");
+    }
     if (!session.consentAcceptedAt) {
       throw new ConsentRequiredError();
     }
@@ -413,8 +569,11 @@ export class SigningService {
 
           const current = await tx.contract.findUniqueOrThrow({
             where: { id: contract.id },
-            select: { currentVersionId: true },
+            select: { currentVersionId: true, status: true },
           });
+          if (current.status === "DECLINED") {
+            throw new ConflictError("Contract has been declined and cannot be signed");
+          }
           if (current.currentVersionId !== baseVersion.id) {
             throw new CurrentVersionConflict();
           }

@@ -25,7 +25,7 @@ const { emailQueue, getRedisConnection } = queues;
 const { DocumentService } = await import("../src/modules/documents/document.service.js");
 const { ContractService } = await import("../src/modules/contracts/contract.service.js");
 const { SigningService } = await import("../src/modules/signing/signing.service.js");
-const { acceptSigningConsent } = await import("./helpers/signing-consent.helper.js");
+const { acceptSigningConsent } = await import("./helpers/signing-consent.helper.mts");
 const { CertificateService } = await import("../src/modules/certificates/certificate.service.js");
 const { registerEventHandlers } = await import("../src/events/register.js");
 

@@ -22,6 +22,7 @@ export const SIGNING_IP_RATE_LIMIT_MAX = 120;
 export const SIGNING_TOKEN_RATE_LIMIT_MAX = 60;
 export const LOGIN_RATE_LIMIT_MAX = 10;
 export const USER_AGENT_MAX_LENGTH = 512;
+export const DECLINE_REASON_MAX_LENGTH = 2000;
 
 export const AUDIT_EVENT_TYPES = {
   CONTRACT_CREATED: "contract.created",
@@ -40,3 +41,18 @@ export const AUDIT_EVENT_TYPES = {
   PARTICIPANT_INVITED: "participant.invited",
   CERTIFICATE_GENERATED: "certificate.generated",
 } as const;
+
+export const WEBHOOK_EVENT_TYPES = [
+  "contract.created",
+  "contract.sent",
+  "contract.viewed",
+  "contract.completed",
+  "contract.declined",
+  "contract.expired",
+  "contract.cancelled",
+  "document.uploaded",
+  "participant.invited",
+  "participant.signed",
+  "signature.created",
+  "certificate.generated",
+] as const;
