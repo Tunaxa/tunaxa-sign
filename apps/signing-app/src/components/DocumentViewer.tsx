@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -21,6 +21,7 @@ interface DocumentViewerProps {
   url: string;
   mode: "view" | "place";
   placement?: Placement | null;
+  signerName?: string;
   onPlace?: (placement: Placement) => void;
   onLoaded?: (pageCount: number, firstPage: PageDims) => void;
 }
@@ -31,6 +32,7 @@ export function DocumentViewer({
   url,
   mode,
   placement,
+  signerName,
   onPlace,
   onLoaded,
 }: DocumentViewerProps) {
@@ -38,6 +40,7 @@ export function DocumentViewer({
   const pdfRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
   const dimsRef = useRef<Record<number, PageDims>>({});
   const loadedRef = useRef(false);
+  const [renderCycle, setRenderCycle] = useState(0);
   const modeRef = useRef(mode);
   modeRef.current = mode;
 
@@ -108,6 +111,7 @@ export function DocumentViewer({
       }
 
       loadedRef.current = true;
+      setRenderCycle((c) => c + 1);
       onLoaded?.(pdf.numPages, dimsRef.current[1]);
     })().catch(() => {
       loadedRef.current = false;
@@ -120,7 +124,7 @@ export function DocumentViewer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url]);
 
-  // Draw the "SIGN HERE" overlay for the placed field — does not re-render the PDF.
+  // Draw the "SIGNEZ ICI" overlay with full name & date and auto-scroll smoothly (AXS-031)
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -141,19 +145,52 @@ export function DocumentViewer({
 
     const overlay = document.createElement("div");
     overlay.className =
-      "signature-overlay absolute border-2 border-dashed flex items-center justify-center font-semibold";
-    overlay.style.borderColor = "#e11d48";
-    overlay.style.color = "#e11d48";
+      "signature-overlay absolute border-2 border-dashed border-blue-600 bg-blue-500/10 rounded-lg flex flex-col items-center justify-center p-2 shadow-sm select-none";
     overlay.style.left = `${(placement.x / dims.width) * 100}%`;
     overlay.style.top = `${(placement.y / dims.height) * 100}%`;
-    overlay.style.width = "26%";
-    overlay.style.minHeight = "52px";
-    overlay.style.fontSize = "13px";
+    overlay.style.width = "32%";
+    overlay.style.minHeight = "64px";
     overlay.style.pointerEvents = "none";
-    overlay.style.textShadow = "0 0 2px #fff, 0 0 2px #fff";
-    overlay.textContent = "SIGN HERE";
+
+    const headerRow = document.createElement("div");
+    headerRow.className = "flex items-center gap-1.5";
+
+    const dot = document.createElement("span");
+    dot.className = "inline-block h-2 w-2 rounded-full bg-blue-600 animate-ping";
+    headerRow.appendChild(dot);
+
+    const signLabel = document.createElement("span");
+    signLabel.className = "text-[11px] font-extrabold tracking-wide text-blue-700";
+    signLabel.textContent = "SIGNEZ ICI";
+    headerRow.appendChild(signLabel);
+    overlay.appendChild(headerRow);
+
+    if (signerName) {
+      const nameEl = document.createElement("div");
+      nameEl.className =
+        "text-[10px] font-semibold text-slate-800 max-w-full truncate mt-0.5";
+      nameEl.textContent = signerName;
+      overlay.appendChild(nameEl);
+    }
+
+    const todayStr = new Intl.DateTimeFormat("fr-FR", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    }).format(new Date());
+    const dateEl = document.createElement("div");
+    dateEl.className = "text-[9px] font-medium text-slate-600 mt-0.5";
+    dateEl.textContent = `Date : ${todayStr}`;
+    overlay.appendChild(dateEl);
+
     slot.appendChild(overlay);
-  }, [placement, mode]);
+
+    const timer = window.setTimeout(() => {
+      overlay.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 100);
+
+    return () => window.clearTimeout(timer);
+  }, [placement, mode, signerName, renderCycle]);
 
   useEffect(() => {
     return () => {
