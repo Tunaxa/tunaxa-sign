@@ -134,6 +134,7 @@ export class ContractService {
         organizationId,
         createdBy: userId,
         expiresAt: input.expiresAt,
+        message: input.message,
         templateId: input.templateId,
       },
     });
@@ -180,10 +181,15 @@ export class ContractService {
           orderBy: { signingOrder: "asc" },
           include: { signatures: true },
         },
-        versions: { orderBy: { version: "desc" }, take: 1 },
+        versions: {
+          orderBy: { version: "desc" },
+          take: 1,
+          include: { document: true },
+        },
         creator: { select: { id: true, firstName: true, lastName: true, email: true } },
         template: { select: { id: true, name: true } },
         certificates: true,
+        _count: { select: { versions: true, signatures: true } },
       },
     });
 

@@ -99,6 +99,7 @@ model Contract {
   creator    User   @relation("ContractCreator", fields: [createdBy], references: [id])
 
   expiresAt  DateTime?
+  message    String?
   createdAt  DateTime @default(now())
   sentAt     DateTime?
   viewedAt   DateTime?
@@ -262,14 +263,17 @@ model Participant {
 }
 
 model SigningSession {
-  id              String   @id @default(cuid())
-  tokenHash       String
-  expiresAt       DateTime
-  authenticatedAt DateTime?
-  completedAt     DateTime?
-  ipAddress       String?
-  userAgent       String?
-  createdAt       DateTime @default(now())
+  id                String    @id @default(cuid())
+  tokenHash         String
+  expiresAt         DateTime
+  authenticatedAt   DateTime?
+  completedAt       DateTime?
+  consentAcceptedAt DateTime?
+  consentIp         String?
+  consentUserAgent  String?
+  ipAddress         String?
+  userAgent         String?
+  createdAt         DateTime  @default(now())
 
   participantId String
   participant   Participant @relation(fields: [participantId], references: [id], onDelete: Cascade)
