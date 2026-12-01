@@ -1,7 +1,17 @@
 import { useParams } from "react-router-dom";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { FileText, CheckCircle, Pen, ArrowLeft, MousePointerClick } from "lucide-react";
+import {
+  FileText,
+  CheckCircle,
+  Pen,
+  ArrowLeft,
+  MousePointerClick,
+  Scale,
+  ShieldCheck,
+  ExternalLink,
+  AlertCircle,
+} from "lucide-react";
 import { DocumentViewer, type Placement } from "./components/DocumentViewer";
 import { SignaturePad } from "./components/SignaturePad";
 import { renderTypedSignature } from "./lib/signature";
@@ -12,17 +22,48 @@ interface ParticipantInfo {
   id: string;
   name: string;
   email: string;
-  contract?: { id: string; title: string | null };
+  status?: string;
+  contract?: { id: string; title: string | null; status?: string };
 }
 
 interface SessionResponse {
-  session: { id: string; status: string };
+  id?: string;
+  status?: string;
+  consentAcceptedAt?: string | null;
+  consent?: {
+    given: boolean;
+    consentAcceptedAt?: string | null;
+  };
+  session?: {
+    id: string;
+    status: string;
+    consentAcceptedAt?: string | null;
+  };
   participant: ParticipantInfo;
+}
+
+function hasAcceptedConsent(data: SessionResponse): boolean {
+  if (data.consent?.given) return true;
+  if (data.consentAcceptedAt) return true;
+  if (data.session?.consentAcceptedAt) return true;
+  return false;
 }
 
 async function fetchSession(token: string): Promise<SessionResponse> {
   const res = await fetch(`${API_BASE}/signing/session/${token}`);
   if (!res.ok) throw new Error("Invalid or expired session");
+  return res.json();
+}
+
+async function recordConsent(token: string) {
+  const res = await fetch(`${API_BASE}/signing/session/${token}/consent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || "Échec de l'enregistrement du consentement légal");
+  }
   return res.json();
 }
 
@@ -45,20 +86,26 @@ async function signDocument(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token, ...data }),
   });
-  if (!res.ok) throw new Error("Signing failed");
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || "Signing failed");
+  }
   return res.json();
 }
 
-type Step = "loading" | "view" | "sign" | "complete" | "error";
+type Step = "loading" | "consent" | "view" | "sign" | "complete" | "error";
 
 export function SigningPage() {
   const { token } = useParams<{ token: string }>();
+  const queryClient = useQueryClient();
   const [step, setStep] = useState<Step>("loading");
   const [signatureType, setSignatureType] = useState<"DRAWN" | "TYPED">("TYPED");
   const [typedName, setTypedName] = useState("");
   const [drawnData, setDrawnData] = useState<string | null>(null);
   const [placement, setPlacement] = useState<Placement | null>(null);
   const [error, setError] = useState("");
+  const [hasConsentedCheckbox, setHasConsentedCheckbox] = useState(false);
+  const [isDisclosureModalOpen, setIsDisclosureModalOpen] = useState(false);
   const dimsRef = useRef<{ width: number; height: number } | null>(null);
   const placementSetRef = useRef(false);
 
@@ -70,8 +117,43 @@ export function SigningPage() {
   });
 
   useEffect(() => {
-    if (session) setStep("view");
+    if (session) {
+      if (!hasAcceptedConsent(session)) {
+        setStep("consent");
+      } else {
+        setStep((prev) => (prev === "loading" || prev === "consent" ? "view" : prev));
+      }
+    }
   }, [session]);
+
+  const consentMutation = useMutation({
+    mutationFn: () => recordConsent(token!),
+    onSuccess: (res) => {
+      setError("");
+      queryClient.setQueryData<SessionResponse | undefined>(
+        ["signing-session", token],
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                consentAcceptedAt: res?.consentAcceptedAt || new Date().toISOString(),
+                consent: {
+                  given: true,
+                  consentAcceptedAt: res?.consentAcceptedAt || new Date().toISOString(),
+                },
+              }
+            : prev
+      );
+      setStep("view");
+    },
+    onError: (err: unknown) => {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Impossible d'enregistrer votre consentement. Veuillez réessayer."
+      );
+    },
+  });
 
   const authenticateMutation = useMutation({
     mutationFn: () => authenticateSession(token!),
@@ -156,7 +238,85 @@ export function SigningPage() {
       </header>
 
       {/* Content */}
-      <div className="flex-1">
+      <div className="flex-1 bg-slate-50">
+        {step === "consent" && (
+          <div className="max-w-2xl mx-auto px-4 py-10 md:py-16">
+            <div className="rounded-2xl border border-slate-200 bg-white p-6 md:p-8 shadow-sm">
+              <div className="flex items-start gap-4 pb-6 border-b border-slate-100">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700 border border-blue-100">
+                  <Scale size={24} />
+                </div>
+                <div>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/20 mb-2">
+                    <ShieldCheck size={12} /> Conformité eIDAS / ESIGN / UETA
+                  </span>
+                  <h2 className="text-xl font-bold text-slate-900">
+                    Consentement à la signature électronique
+                  </h2>
+                  <p className="text-sm text-slate-500 mt-1">
+                    Document : <span className="font-semibold text-slate-700">{contractTitle}</span>
+                  </p>
+                </div>
+              </div>
+
+              <div className="py-6 space-y-4 text-sm text-slate-600 leading-relaxed">
+                <p>
+                  Bonjour <span className="font-semibold text-slate-800">{participant?.name}</span>, avant de pouvoir consulter et signer ce document, vous devez accepter l&apos;utilisation des enregistrements et signatures électroniques.
+                </p>
+                <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-4 text-xs text-slate-600 space-y-2">
+                  <p className="font-semibold text-slate-800">Ce que cela implique :</p>
+                  <ul className="list-disc pl-5 space-y-1">
+                    <li>Votre signature électronique a la même valeur juridique qu&apos;une signature manuscrite.</li>
+                    <li>Votre adresse IP, navigateur et horodatage UTC seront enregistrés dans le dossier de preuves.</li>
+                    <li>Vous recevrez une copie PDF scellée et vérifiable à l&apos;issue du processus.</li>
+                  </ul>
+                </div>
+
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setIsDisclosureModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 hover:text-blue-900 hover:underline"
+                  >
+                    <ExternalLink size={13} />
+                    Lire la divulgation complète (eIDAS, ESIGN &amp; UETA)
+                  </button>
+                </div>
+              </div>
+
+              {error && (
+                <div className="mb-4 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+                  <AlertCircle size={15} className="shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <div className="pt-4 border-t border-slate-100 space-y-4">
+                <label className="flex items-start gap-3 text-xs text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={hasConsentedCheckbox}
+                    onChange={(e) => setHasConsentedCheckbox(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-500 focus:ring-brand-500"
+                  />
+                  <span>
+                    J&apos;ai lu et j&apos;accepte les conditions d&apos;utilisation des signatures et enregistrements électroniques pour ce document.
+                  </span>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => consentMutation.mutate()}
+                  disabled={!hasConsentedCheckbox || consentMutation.isPending}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-brand-500 px-6 py-3 text-sm font-semibold text-white shadow-sm hover:bg-brand-600 disabled:opacity-50 disabled:pointer-events-none transition-colors"
+                >
+                  {consentMutation.isPending ? "Enregistrement du consentement..." : "Continuer"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {step === "view" && (
           <div className="lg:flex">
             <div className="lg:flex-1 lg:max-w-[calc(100%-360px)] overflow-auto">
@@ -316,8 +476,69 @@ export function SigningPage() {
         )}
       </div>
 
+      {/* Full Legal Disclosure Modal (AXS-028) */}
+      {isDisclosureModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-slate-100 my-8 max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between pb-3.5 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <ShieldCheck size={20} className="text-brand-500" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Divulgation Légale &amp; Conformité de la Signature
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsDisclosureModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700 p-1"
+                aria-label="Fermer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="overflow-y-auto py-4 space-y-3.5 text-xs text-slate-600 leading-relaxed pr-1">
+              <div>
+                <h4 className="font-bold text-slate-900 mb-1">1. Règlement européen eIDAS (n° 910/2014)</h4>
+                <p>
+                  Les signatures électroniques fournies par le service AXA Sign respectent les exigences applicables aux signatures électroniques avancées et qualifiées. L&apos;article 25 du règlement eIDAS stipule qu&apos;une signature électronique ne peut être refusée comme preuve en justice au seul motif qu&apos;elle se présente sous forme électronique.
+                </p>
+              </div>
+
+              <div>
+                <h4 className="font-bold text-slate-900 mb-1">2. Lois ESIGN Act et UETA</h4>
+                <p>
+                  Pour toute transaction soumise au droit des États-Unis, la validité contractuelle est garantie par l&apos;Electronic Signatures in Global and National Commerce Act (ESIGN) et l&apos;Uniform Electronic Transactions Act (UETA).
+                </p>
+              </div>
+
+              <div>
+                <h4 className="font-bold text-slate-900 mb-1">3. Dossier de preuves et intégrité cryptographique</h4>
+                <p>
+                  Chaque signature enregistre l&apos;adresse IP de connexion, l&apos;empreinte SHA-256 du document avant et après signature, ainsi qu&apos;un horodatage qualifié infalsifiable. Ce dossier est conservé pendant la durée légale de conservation des contrats.
+                </p>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 text-right">
+              <button
+                type="button"
+                onClick={() => setIsDisclosureModalOpen(false)}
+                className="rounded-xl bg-brand-500 px-4 py-2 text-xs font-bold text-white hover:bg-brand-600"
+              >
+                Fermer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Footer */}
-      <footer className="text-center py-4 text-xs text-gray-400 border-t">
+      <footer className="text-center py-4 text-xs text-gray-400 border-t bg-white">
         Secure document signing powered by AXA Sign (Tunaxa)
       </footer>
     </div>
