@@ -266,7 +266,12 @@ await test("AXS-020: legal consent recording, idempotency, signing gate, and aud
     for (const s of sessions) {
       await signingService.recordConsent(s.token, "127.0.0.1", "chained-agent");
       await signingService.authenticate(s.token, "127.0.0.1", "chained-agent");
-      await signingService.sign(s.token, { type: "DRAWN", imageData: SIGNATURE_DATA });
+      await signingService.sign(s.token, {
+        type: "DRAWN",
+        imageData: SIGNATURE_DATA,
+        fieldX: 10,
+        fieldY: 10,
+      });
     }
     const updated = await prisma.contract.findUniqueOrThrow({ where: { id: contract.id } });
     assert.equal(updated.status, "COMPLETED");

@@ -15,7 +15,7 @@ if (existsSync(envPath)) {
 
 const { default: prisma } = await import("@axa-sign/database");
 const { generateToken, hashToken, DECLINE_REASON_MAX_LENGTH, sha256 } = await import("@axa-sign/shared");
-const { emailQueue, webhookQueue } = await import("@axa-sign/queue");
+const { emailQueue, webhookQueue, getRedisConnection } = await import("@axa-sign/queue");
 const { contractDeclinedEmail } = await import("@axa-sign/notifications");
 const { PDFDocument } = await import("pdf-lib");
 const { createStorageClient, STORAGE_FOLDERS } = await import("@axa-sign/storage");
@@ -275,7 +275,7 @@ await test("AXS-021: decline and last-sign concurrency leaves one terminal state
   const signing = new SigningService();
 
   await signing.recordConsent(fixture.sessions[0].token, "127.0.0.1", "test-agent");
-  await prisma.signingSession.update({
+  await prisma.signingSession.updateMany({
     where: { participantId: fixture.participants[0].id },
     data: { authenticatedAt: new Date() },
   });
@@ -313,4 +313,9 @@ test.after(async () => {
   await prisma.organization.deleteMany({ where: { id: { in: createdOrgIds } } });
   await emailQueue.obliterate({ force: true });
   await webhookQueue.obliterate({ force: true });
+  await emailQueue.close();
+  await webhookQueue.close();
+  const redis = getRedisConnection();
+  await redis.quit().catch(() => redis.disconnect());
+  await prisma.$disconnect();
 });
