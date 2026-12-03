@@ -3,7 +3,7 @@ import { hashToken, generateToken, generateId, AppError, BadRequestError, NotFou
 import { applySignatures, validatePdf } from "@axa-sign/pdf";
 import { StorageClient, STORAGE_FOLDERS } from "@axa-sign/storage";
 import { eventBus } from "@axa-sign/events";
-import { transitionContract } from "@axa-sign/domain";
+import { isTerminalContractStatus, transitionContract } from "@axa-sign/domain";
 import { AuditService } from "../audit/audit.service";
 import {
   queueInvitationEmails,
@@ -439,17 +439,19 @@ export class SigningService {
     });
 
     if (!session) throw new NotFoundError("Signing session");
-    if (session.participant.contract.status === "DECLINED") {
-      throw new ConflictError("Contract has been declined and cannot be signed");
+    if (session.participant.status === "SIGNED") {
+      throw new ConflictError("Participant has already signed");
+    }
+    if (isTerminalContractStatus(session.participant.contract.status)) {
+      throw new ConflictError(
+        `Contract is ${session.participant.contract.status.toLowerCase()} and cannot be signed`
+      );
     }
     if (!session.consentAcceptedAt) {
       throw new ConsentRequiredError();
     }
     if (!session.authenticatedAt) {
       throw new UnauthorizedError("Session not authenticated");
-    }
-    if (session.participant.status === "SIGNED") {
-      throw new ConflictError("Participant has already signed");
     }
     if (signatureData.fieldX === undefined || signatureData.fieldY === undefined) {
       throw new BadRequestError("fieldX and fieldY are required to sign a PDF");
@@ -535,23 +537,25 @@ export class SigningService {
           const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "contracts" WHERE id = ${contract.id} FOR UPDATE`;
           if (locked.length !== 1) throw new NotFoundError("Contract", contract.id);
 
-          const current = await tx.contract.findUniqueOrThrow({
-            where: { id: contract.id },
-            select: { currentVersionId: true, status: true },
-          });
-          if (current.status === "DECLINED") {
-            throw new ConflictError("Contract has been declined and cannot be signed");
-          }
-          if (current.currentVersionId !== baseVersion.id) {
-            throw new CurrentVersionConflict();
-          }
-
           const participant = await tx.participant.findUniqueOrThrow({
             where: { id: participantId },
             select: { status: true },
           });
           if (participant.status === "SIGNED") {
             throw new ConflictError("Participant has already signed");
+          }
+
+          const current = await tx.contract.findUniqueOrThrow({
+            where: { id: contract.id },
+            select: { currentVersionId: true, status: true },
+          });
+          if (isTerminalContractStatus(current.status)) {
+            throw new ConflictError(
+              `Contract is ${current.status.toLowerCase()} and cannot be signed`
+            );
+          }
+          if (current.currentVersionId !== baseVersion.id) {
+            throw new CurrentVersionConflict();
           }
 
           await assertSigningTurn(tx, contract.id, session.participant.signingOrder);

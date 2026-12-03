@@ -1,6 +1,6 @@
 import { eventBus, type DomainEvent } from "@axa-sign/events";
 import { emailQueue, webhookQueue } from "@axa-sign/queue";
-import { contractCompletedEmail, contractDeclinedEmail } from "@axa-sign/notifications";
+import { contractCompletedEmail, contractDeclinedEmail, contractVoidedEmail } from "@axa-sign/notifications";
 import prisma from "@axa-sign/database";
 import type { CertificateService } from "../modules/certificates/certificate.service";
 
@@ -103,6 +103,72 @@ export function registerEventHandlers(certificateService: CertificateService) {
         },
         { attempts: 3 }
       );
+    }
+
+    await emitWebhook(event, event.organizationId);
+  });
+
+  // ── contract.cancelled → notify invited/signed participants + webhook ──
+  eventBus.on("contract.cancelled", async (event) => {
+    const contract = await prisma.contract.findUnique({
+      where: { id: event.contractId },
+      include: {
+        creator: true,
+        participants: {
+          include: {
+            signingSessions: { select: { id: true }, take: 1 },
+          },
+        },
+      },
+    });
+
+    if (contract) {
+      const senderEmail = contract.creator.email.trim().toLowerCase();
+      const senderName = `${contract.creator.firstName} ${contract.creator.lastName}`;
+      const seenEmails = new Set<string>();
+
+      for (const participant of contract.participants) {
+        const hasSessionOrSigned =
+          participant.signingSessions.length > 0 || participant.status === "SIGNED";
+        if (!hasSessionOrSigned) continue;
+
+        const normalizedEmail = participant.email.trim().toLowerCase();
+        if (normalizedEmail === senderEmail || seenEmails.has(normalizedEmail)) {
+          continue;
+        }
+        seenEmails.add(normalizedEmail);
+
+        const { subject, html } = contractVoidedEmail({
+          recipientName: participant.name,
+          contractTitle: contract.title,
+          senderName,
+        });
+
+        const notification = await prisma.notification.create({
+          data: {
+            type: "CONTRACT_CANCELLED",
+            channel: "EMAIL",
+            subject,
+            body: html,
+            organizationId: contract.organizationId,
+            deliveries: {
+              create: { recipientEmail: participant.email },
+            },
+          },
+          include: { deliveries: true },
+        });
+
+        await emailQueue.add(
+          "send",
+          {
+            to: participant.email,
+            subject,
+            html,
+            notificationId: notification.deliveries[0].id,
+          },
+          { attempts: 3 }
+        );
+      }
     }
 
     await emitWebhook(event, event.organizationId);

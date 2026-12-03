@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { ReasonBodySchema } from "@axa-sign/shared";
 import { validate } from "../../middleware/validate";
 import { requireOrganization } from "../../middleware/require-org";
 import { resendInvitationLimiter } from "../../middleware/rate-limit";
@@ -27,6 +28,10 @@ const ListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   status: z.string().optional(),
+});
+
+const IdParamsSchema = z.object({
+  id: z.string().cuid(),
 });
 
 const ResendParamsSchema = z.object({
@@ -123,18 +128,45 @@ router.post(
   }
 );
 
-router.post("/:id/cancel", async (req, res, next) => {
-  try {
-    const contract = await service.cancel(
-      req.user!.organizationId,
-      req.params.id,
-      req.user!.sub
-    );
-    res.json(contract);
-  } catch (error) {
-    next(error);
+router.post(
+  "/:id/void",
+  validate(IdParamsSchema, "params"),
+  validate(ReasonBodySchema),
+  async (req, res, next) => {
+    try {
+      const contract = await service.cancel(
+        req.user!.organizationId,
+        req.params.id as string,
+        req.user!.sub,
+        req.body.reason,
+        req.ip
+      );
+      res.json(contract);
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
+
+router.post(
+  "/:id/cancel",
+  validate(IdParamsSchema, "params"),
+  validate(ReasonBodySchema),
+  async (req, res, next) => {
+    try {
+      const contract = await service.cancel(
+        req.user!.organizationId,
+        req.params.id as string,
+        req.user!.sub,
+        req.body.reason,
+        req.ip
+      );
+      res.json(contract);
+    } catch (error) {
+      next(error);
+    }
+  }
+);
 
 router.post("/:id/complete", async (req, res, next) => {
   try {
