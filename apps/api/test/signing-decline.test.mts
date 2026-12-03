@@ -14,7 +14,7 @@ if (existsSync(envPath)) {
 }
 
 const { default: prisma } = await import("@axa-sign/database");
-const { generateToken, hashToken, DECLINE_REASON_MAX_LENGTH, sha256 } = await import("@axa-sign/shared");
+const { generateToken, hashToken, REASON_MAX_LENGTH, sha256 } = await import("@axa-sign/shared");
 const { emailQueue, webhookQueue, getRedisConnection } = await import("@axa-sign/queue");
 const { contractDeclinedEmail } = await import("@axa-sign/notifications");
 const { PDFDocument } = await import("pdf-lib");
@@ -161,7 +161,7 @@ await test("AXS-021: decline validation, state, idempotency, revocation and noti
   });
   assert.equal(missing.status, 400);
 
-  for (const reason of ["", "   ", "x".repeat(DECLINE_REASON_MAX_LENGTH + 1)]) {
+  for (const reason of ["", "   ", "x".repeat(REASON_MAX_LENGTH + 1)]) {
     const response = await fetch(`${baseUrl}/api/v1/signing/session/${fixture.sessions[0].token}/decline`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

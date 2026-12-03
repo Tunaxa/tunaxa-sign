@@ -90,3 +90,17 @@ export async function revokeUnsignedParticipantSessions(
     data: { expiresAt: now },
   });
 }
+
+export async function revokeAllSessions(
+  client: Prisma.TransactionClient,
+  contractId: string
+) {
+  const now = new Date();
+  await client.signingSession.updateMany({
+    where: {
+      expiresAt: { gt: now },
+      participant: { contractId },
+    },
+    data: { expiresAt: now },
+  });
+}

@@ -59,6 +59,7 @@ export interface ContractCancelledEvent extends BaseEvent {
   type: "contract.cancelled";
   contractId: string;
   cancelledBy: string;
+  reason?: string;
 }
 
 export interface DocumentUploadedEvent extends BaseEvent {

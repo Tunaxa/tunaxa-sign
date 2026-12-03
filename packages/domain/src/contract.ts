@@ -62,6 +62,10 @@ export function canTransition(from: ContractStatus, to: ContractStatus): boolean
   return TRANSITIONS[from]?.includes(to) ?? false;
 }
 
+export function isTerminalContractStatus(status: ContractStatus): boolean {
+  return TRANSITIONS[status].length === 0;
+}
+
 export function transitionContract(
   current: ContractStatus,
   next: ContractStatus

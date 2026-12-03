@@ -17,6 +17,7 @@ import {
   assertSigningTurn,
   buildInvitations,
   createInvitationSession,
+  revokeAllSessions,
   revokeUnsignedParticipantSessions,
   type Invitation,
   type InvitationParticipant,
@@ -422,26 +423,82 @@ export class ContractService {
     };
   }
 
-  async cancel(organizationId: string, contractId: string, userId: string) {
-    const contract = await this.getById(organizationId, contractId);
+  async cancel(
+    organizationId: string,
+    contractId: string,
+    userId: string,
+    reason: string,
+    ipAddress?: string
+  ) {
+    const existing = await prisma.contract.findFirst({
+      where: { id: contractId, organizationId },
+      select: { id: true },
+    });
+    if (!existing) throw new NotFoundError("Contract", contractId);
 
-    const transition = transitionContract(contract.status, "CANCELLED");
-    if (!transition.valid) throw new ConflictError(transition.error!);
+    const committed = await prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "contracts" WHERE id = ${contractId} FOR UPDATE
+      `;
+      if (locked.length !== 1) {
+        throw new NotFoundError("Contract", contractId);
+      }
 
-    const updated = await prisma.contract.update({
-      where: { id: contractId },
-      data: { status: "CANCELLED", cancelledAt: new Date() },
+      const contract = await tx.contract.findFirst({
+        where: { id: contractId, organizationId },
+      });
+      if (!contract) throw new NotFoundError("Contract", contractId);
+
+      if (contract.status === "CANCELLED") {
+        return { contract, shouldEmit: false };
+      }
+
+      const transition = transitionContract(contract.status, "CANCELLED");
+      if (!transition.valid) throw new ConflictError(transition.error!);
+
+      const now = new Date();
+      const updated = await tx.contract.update({
+        where: { id: contract.id },
+        data: { status: "CANCELLED", cancelledAt: now },
+      });
+
+      await revokeAllSessions(tx, contract.id);
+
+      await tx.signingStep.updateMany({
+        where: {
+          contractId: contract.id,
+          status: { in: ["PENDING", "WAITING", "IN_PROGRESS"] },
+        },
+        data: { status: "SKIPPED", completedAt: now },
+      });
+
+      await auditService.recordEvent(
+        {
+          type: "contract.cancelled",
+          organizationId: contract.organizationId,
+          contractId: contract.id,
+          userId,
+          ipAddress,
+          data: { reason },
+        },
+        tx
+      );
+
+      return { contract: updated, shouldEmit: true };
     });
 
-    await eventBus.emit({
-      type: "contract.cancelled",
-      organizationId,
-      contractId,
-      cancelledBy: userId,
-      occurredAt: new Date(),
-    });
+    if (committed.shouldEmit) {
+      await eventBus.emit({
+        type: "contract.cancelled",
+        organizationId,
+        contractId,
+        cancelledBy: userId,
+        reason,
+        occurredAt: committed.contract.cancelledAt!,
+      });
+    }
 
-    return updated;
+    return committed.contract;
   }
 
   async complete(organizationId: string, contractId: string) {

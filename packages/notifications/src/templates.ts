@@ -113,6 +113,39 @@ function escapeHtml(value: string): string {
     .replace(/'/g, "&#039;");
 }
 
+export function contractVoidedEmail(data: {
+  recipientName: string;
+  contractTitle: string;
+  senderName: string;
+}): { subject: string; html: string } {
+  const subjectTitle = data.contractTitle.replace(/[\r\n]/g, " ");
+  const escapedRecipientName = escapeHtml(data.recipientName);
+  const escapedContractTitle = escapeHtml(data.contractTitle);
+  const escapedSenderName = escapeHtml(data.senderName);
+
+  return {
+    subject: `Document cancelled: ${subjectTitle}`,
+    html: `
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#f5f5f5;padding:40px;">
+  <div style="max-width:600px;margin:0 auto;background:#fff;border-radius:8px;padding:40px;">
+    <h1 style="color:#1a1a2e;font-size:22px;text-align:center;">AXA SIGN</h1>
+    <h2 style="color:#333;font-size:18px;">Document cancelled</h2>
+    <p style="color:#555;line-height:1.6;">
+      Hi ${escapedRecipientName},<br><br>
+      <strong>"${escapedContractTitle}"</strong> was cancelled by <strong>${escapedSenderName}</strong>.
+    </p>
+    <p style="color:#555;line-height:1.6;">The signing link is no longer valid and no further action is required.</p>
+    <hr style="border:none;border-top:1px solid #eee;margin:30px 0;">
+    <p style="color:#999;font-size:12px;text-align:center;">AXA Sign by Tunaxa</p>
+  </div>
+</body>
+</html>`,
+  };
+}
+
 export function contractReminderEmail(data: {
   recipientName: string;
   contractTitle: string;
