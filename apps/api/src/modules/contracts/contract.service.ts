@@ -1,10 +1,8 @@
-import prisma from "@axa-sign/database";
+import prisma, { type Prisma } from "@axa-sign/database";
 import {
   NotFoundError,
   BadRequestError,
   ConflictError,
-  generateToken,
-  hashToken,
   paginate,
   paginationMeta,
 } from "@axa-sign/shared";
@@ -14,6 +12,21 @@ import { emailQueue } from "@axa-sign/queue";
 import { contractInvitationEmail } from "@axa-sign/notifications";
 import { StorageClient } from "@axa-sign/storage";
 import { AuditService } from "../audit/audit.service";
+import {
+  ACTION_PARTICIPANT_TYPES,
+  assertSigningTurn,
+  buildInvitations,
+  createInvitationSession,
+  revokeUnsignedParticipantSessions,
+  type Invitation,
+  type InvitationParticipant,
+} from "../signing/signing-session.helpers";
+
+export {
+  buildInvitations,
+  type Invitation,
+  type InvitationParticipant,
+};
 
 const storage = new StorageClient({
   endpoint: process.env.STORAGE_ENDPOINT || "localhost",
@@ -24,31 +37,7 @@ const storage = new StorageClient({
   useSSL: process.env.STORAGE_USE_SSL === "true",
 });
 
-const SESSION_EXPIRY_HOURS = 72;
-
 const auditService = new AuditService();
-
-export interface InvitationParticipant {
-  id: string;
-  name: string;
-  email: string;
-  type: string;
-  signingOrder: number;
-}
-
-export interface Invitation {
-  participant: InvitationParticipant;
-  token: string;
-  expiresAt: Date;
-}
-
-export function buildInvitations(participants: InvitationParticipant[]): Invitation[] {
-  const expiresAt = new Date(Date.now() + SESSION_EXPIRY_HOURS * 60 * 60 * 1000);
-  return participants.map((participant) => {
-    const token = generateToken(32);
-    return { participant, token, expiresAt };
-  });
-}
 
 export async function queueInvitationEmails(
   invitations: Invitation[],
@@ -57,7 +46,8 @@ export async function queueInvitationEmails(
     contractId: string;
     contractTitle: string;
     senderName: string;
-  }
+  },
+  options?: { throwOnError?: boolean }
 ): Promise<void> {
   if (invitations.length === 0) return;
 
@@ -105,23 +95,31 @@ export async function queueInvitationEmails(
       "[ContractService] Failed to queue invitation email:",
       error instanceof Error ? error.message : error
     );
+    if (options?.throwOnError) {
+      throw error;
+    }
   }
 }
 
 export async function recordInvitationAudit(
   invitations: Invitation[],
-  context: { organizationId: string; contractId: string }
+  context: { organizationId: string; contractId: string; userId?: string },
+  tx?: Prisma.TransactionClient
 ): Promise<void> {
   for (const invitation of invitations) {
-    await auditService.recordEvent({
-      type: "participant.invited",
-      organizationId: context.organizationId,
-      contractId: context.contractId,
-      data: {
-        participantId: invitation.participant.id,
-        signingOrder: invitation.participant.signingOrder,
+    await auditService.recordEvent(
+      {
+        type: "participant.invited",
+        organizationId: context.organizationId,
+        contractId: context.contractId,
+        userId: context.userId,
+        data: {
+          participantId: invitation.participant.id,
+          signingOrder: invitation.participant.signingOrder,
+        },
       },
-    });
+      tx
+    );
   }
 }
 
@@ -262,13 +260,7 @@ export class ContractService {
       }
 
       for (const invitation of invitations) {
-        await tx.signingSession.create({
-          data: {
-            participantId: invitation.participant.id,
-            tokenHash: hashToken(invitation.token),
-            expiresAt: invitation.expiresAt,
-          },
-        });
+        await createInvitationSession(tx, invitation);
       }
 
       if (stepParticipants.length > 0) {
@@ -283,18 +275,27 @@ export class ContractService {
         });
       }
 
-      return tx.contract.findUniqueOrThrow({ where: { id: contractId } });
-    });
+      await auditService.recordEvent(
+        {
+          type: "contract.sent",
+          organizationId,
+          contractId,
+          userId,
+          data: {
+            participantIds: contract.participants.map((p) => p.id),
+            signerCount: signers.length,
+          },
+        },
+        tx
+      );
 
-    await auditService.recordEvent({
-      type: "contract.sent",
-      organizationId,
-      contractId,
-      userId,
-      data: {
-        participantIds: contract.participants.map((p) => p.id),
-        signerCount: signers.length,
-      },
+      await recordInvitationAudit(
+        invitations,
+        { organizationId, contractId, userId },
+        tx
+      );
+
+      return tx.contract.findUniqueOrThrow({ where: { id: contractId } });
     });
 
     await queueInvitationEmails(invitations, {
@@ -313,6 +314,112 @@ export class ContractService {
     });
 
     return updated;
+  }
+
+  async resendInvitation(
+    organizationId: string,
+    contractId: string,
+    participantId: string,
+    userId: string,
+    ipAddress?: string
+  ): Promise<{ participantId: string; expiresAt: Date }> {
+    const existingContract = await prisma.contract.findFirst({
+      where: { id: contractId, organizationId },
+      include: { creator: true },
+    });
+    if (!existingContract) throw new NotFoundError("Contract", contractId);
+
+    const existingParticipant = await prisma.participant.findFirst({
+      where: { id: participantId, contractId },
+    });
+    if (!existingParticipant) {
+      throw new NotFoundError("Participant", participantId);
+    }
+
+    const invitation = await prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "contracts" WHERE id = ${contractId} FOR UPDATE
+      `;
+      if (locked.length !== 1) {
+        throw new NotFoundError("Contract", contractId);
+      }
+
+      const contract = await tx.contract.findFirst({
+        where: { id: contractId, organizationId },
+        select: { id: true, status: true, organizationId: true },
+      });
+      if (!contract) throw new NotFoundError("Contract", contractId);
+
+      const participant = await tx.participant.findFirst({
+        where: { id: participantId, contractId },
+      });
+      if (!participant) {
+        throw new NotFoundError("Participant", participantId);
+      }
+
+      if (!["SENT", "VIEWED", "IN_PROGRESS"].includes(contract.status)) {
+        throw new ConflictError("Contract is not in a signable state");
+      }
+
+      if (
+        !ACTION_PARTICIPANT_TYPES.includes(
+          participant.type as "SIGNER" | "APPROVER"
+        )
+      ) {
+        throw new ConflictError(
+          "This participant type does not receive invitations"
+        );
+      }
+
+      if (participant.status === "SIGNED") {
+        throw new ConflictError("Participant has already signed");
+      }
+
+      if (participant.status === "DECLINED") {
+        throw new ConflictError(
+          "Participant has declined and cannot be reinvited"
+        );
+      }
+
+      await assertSigningTurn(tx, contract.id, participant.signingOrder);
+
+      await revokeUnsignedParticipantSessions(tx, contract.id, participant.id);
+
+      const [nextInvitation] = buildInvitations([participant]);
+      await createInvitationSession(tx, nextInvitation);
+
+      await auditService.recordEvent(
+        {
+          type: "participant.invitation_resent",
+          organizationId: contract.organizationId,
+          contractId: contract.id,
+          userId,
+          ipAddress,
+          data: {
+            participantId: participant.id,
+          },
+        },
+        tx
+      );
+
+      return nextInvitation;
+    });
+
+    await queueInvitationEmails(
+      [invitation],
+      {
+        organizationId: existingContract.organizationId,
+        contractId: existingContract.id,
+        contractTitle: existingContract.title,
+        senderName: `${existingContract.creator.firstName} ${existingContract.creator.lastName}`,
+      },
+      { throwOnError: true }
+    );
+
+    return {
+      participantId: invitation.participant.id,
+      expiresAt: invitation.expiresAt,
+    };
   }
 
   async cancel(organizationId: string, contractId: string, userId: string) {

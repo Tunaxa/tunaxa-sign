@@ -21,6 +21,7 @@ const { PDFDocument, StandardFonts } = require("pdf-lib");
 const { DocumentService } = await import("../src/modules/documents/document.service.js");
 const { ContractService } = await import("../src/modules/contracts/contract.service.js");
 const { SigningService } = await import("../src/modules/signing/signing.service.js");
+const { acceptSigningConsent } = await import("./helpers/signing-consent.helper.mts");
 const { S3Client, ListObjectsV2Command, DeleteObjectsCommand } = await import("@aws-sdk/client-s3");
 const queues = await import("@axa-sign/queue");
 const { getRedisConnection } = queues;
@@ -255,6 +256,7 @@ async function addSigner(contract: any, label: string, imageData: string, x: num
     },
   });
   const session = await signing.createSession(contract.id, participant.id);
+  await acceptSigningConsent(signing, session.token);
   await signing.authenticate(session.token);
   return { participant, token: session.token, imageData, x, y };
 }

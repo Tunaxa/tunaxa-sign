@@ -1,4 +1,4 @@
-import prisma from "@axa-sign/database";
+import prisma, { type Prisma } from "@axa-sign/database";
 import { NotFoundError, paginate, paginationMeta } from "@axa-sign/shared";
 import {
   buildAuditEventData,
@@ -46,37 +46,45 @@ export function mapAuditEventToTimelineItem(event: {
 }
 
 export class AuditService {
-  async recordEvent(data: {
-    type: string;
-    organizationId: string;
-    contractId?: string;
-    userId?: string;
-    data?: Record<string, unknown>;
-    ipAddress?: string;
-    userAgent?: string;
-  }) {
+  async recordEvent(
+    data: {
+      type: string;
+      organizationId: string;
+      contractId?: string;
+      userId?: string;
+      data?: Record<string, unknown>;
+      ipAddress?: string;
+      userAgent?: string;
+    },
+    tx?: Prisma.TransactionClient
+  ) {
+    const write = async (client: Prisma.TransactionClient) => {
+      await client.$executeRaw`SET LOCAL lock_timeout = '5s'`;
+      await client.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${data.organizationId}::text))::text AS lock_result`;
+
+      const lastEvent = await client.auditEvent.findFirst({
+        where: { organizationId: data.organizationId },
+        orderBy: { sequence: "desc" },
+      });
+      const sequence = (lastEvent?.sequence ?? 0) + 1;
+      const eventData = buildAuditEventData(data);
+      const hash = computeAuditEventHash(data, lastEvent?.hash);
+
+      return client.auditEvent.create({
+        data: {
+          ...eventData,
+          sequence,
+          hash,
+          previousHash: lastEvent?.hash,
+        },
+      });
+    };
+
     try {
-      return await prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
-        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${data.organizationId}::text))::text AS lock_result`;
-
-        const lastEvent = await tx.auditEvent.findFirst({
-          where: { organizationId: data.organizationId },
-          orderBy: { sequence: "desc" },
-        });
-        const sequence = (lastEvent?.sequence ?? 0) + 1;
-        const eventData = buildAuditEventData(data);
-        const hash = computeAuditEventHash(data, lastEvent?.hash);
-
-        return tx.auditEvent.create({
-          data: {
-            ...eventData,
-            sequence,
-            hash,
-            previousHash: lastEvent?.hash,
-          },
-        });
-      }, { timeout: 10000 });
+      if (tx) {
+        return await write(tx);
+      }
+      return await prisma.$transaction(write, { timeout: 10000 });
     } catch (error) {
       if (error instanceof Error && /lock timeout/i.test(error.message)) {
         throw new Error(

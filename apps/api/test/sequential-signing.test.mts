@@ -25,6 +25,7 @@ const { emailQueue, getRedisConnection } = queues;
 const { DocumentService } = await import("../src/modules/documents/document.service.js");
 const { ContractService } = await import("../src/modules/contracts/contract.service.js");
 const { SigningService } = await import("../src/modules/signing/signing.service.js");
+const { acceptSigningConsent } = await import("./helpers/signing-consent.helper.mts");
 const { CertificateService } = await import("../src/modules/certificates/certificate.service.js");
 const { registerEventHandlers } = await import("../src/events/register.js");
 
@@ -233,6 +234,7 @@ async function sessionTokenFor(fixture, name) {
 }
 async function authenticate(fixture, name) {
   const token = await sessionTokenFor(fixture, name);
+  await acceptSigningConsent(signing, token);
   await signing.authenticate(token);
   return token;
 }
@@ -432,10 +434,23 @@ test("TUN2-10: sequential signing invitations and completion", async (t) => {
         ]);
         assert.equal((await sessionsFor(fixture, ["C"])).length, 1, `run ${run}: duplicate session`);
         assert.equal((await inviteJobsFor(fixture, ["C"])).length, 1, `run ${run}: duplicate email`);
-        const audit = await prisma.auditEvent.count({
-          where: { contractId: fixture.contract.id, type: "participant.invited" },
+        const invitationAudits = await prisma.auditEvent.findMany({
+          where: {
+            contractId: fixture.contract.id,
+            type: "participant.invited",
+          },
         });
-        assert.equal(audit, 1, `run ${run}: duplicate audit`);
+        assert.equal(
+          invitationAudits.filter(
+            (event) =>
+              typeof event.data === "object" &&
+              event.data !== null &&
+              "participantId" in event.data &&
+              event.data.participantId === fixture.participants.C.id
+          ).length,
+          1,
+          `run ${run}: duplicate audit`
+        );
       }
     });
 
@@ -534,6 +549,7 @@ test("TUN2-10: sequential signing invitations and completion", async (t) => {
         { name: "Second", type: "SIGNER", signingOrder: 2 },
       ]);
       const manual = await signing.createSession(fixture.contract.id, fixture.participants.Second.id);
+      await acceptSigningConsent(signing, manual.token);
       await signing.authenticate(manual.token);
       await assert.rejects(
         signing.sign(manual.token, {
