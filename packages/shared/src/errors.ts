@@ -65,3 +65,9 @@ export class RateLimitError extends AppError {
     super(message, "RATE_LIMIT_EXCEEDED", 429);
   }
 }
+
+export class ConsentRequiredError extends AppError {
+  constructor(message: string = "Electronic signature consent is required before signing") {
+    super(message, "CONSENT_REQUIRED", 403);
+  }
+}
