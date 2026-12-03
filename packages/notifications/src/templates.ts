@@ -69,6 +69,50 @@ export function contractCompletedEmail(data: {
   };
 }
 
+export function contractDeclinedEmail(data: {
+  recipientName: string;
+  contractTitle: string;
+  signerName: string;
+  reason: string;
+}): { subject: string; html: string } {
+  const subjectTitle = data.contractTitle.replace(/[\r\n]/g, " ");
+  const escapedName = escapeHtml(data.signerName);
+  const escapedReason = escapeHtml(data.reason);
+  const escapedRecipientName = escapeHtml(data.recipientName);
+  const escapedContractTitle = escapeHtml(subjectTitle);
+
+  return {
+    subject: `Document declined: ${subjectTitle}`,
+    html: `
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#f5f5f5;padding:40px;">
+  <div style="max-width:600px;margin:0 auto;background:#fff;border-radius:8px;padding:40px;">
+    <h1 style="color:#1a1a2e;font-size:22px;text-align:center;">AXA SIGN</h1>
+    <h2 style="color:#333;font-size:18px;">Document declined</h2>
+    <p style="color:#555;line-height:1.6;">
+      Hi ${escapedRecipientName},<br><br>
+      <strong>${escapedName}</strong> declined <strong>"${escapedContractTitle}"</strong>.
+    </p>
+    <p style="color:#555;line-height:1.6;"><strong>Reason:</strong> ${escapedReason}</p>
+    <hr style="border:none;border-top:1px solid #eee;margin:30px 0;">
+    <p style="color:#999;font-size:12px;text-align:center;">AXA Sign by Tunaxa</p>
+  </div>
+</body>
+</html>`,
+  };
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
 export function contractReminderEmail(data: {
   recipientName: string;
   contractTitle: string;

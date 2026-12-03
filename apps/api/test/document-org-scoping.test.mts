@@ -25,6 +25,7 @@ const { TemplateEngine } = await import(
 const { SigningService } = await import(
   "../src/modules/signing/signing.service.js"
 );
+const { acceptSigningConsent } = await import("./helpers/signing-consent.helper.mts");
 
 const SIGNATURE_DATA =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6X1uAAAAABJRU5ErkJggg==";
@@ -243,6 +244,7 @@ test("TUN2-81: documents are scoped to their organization", async (t) => {
         },
       });
       const session = await signing.createSession(contract.id, participant.id);
+      await acceptSigningConsent(signing, session.token);
       await signing.authenticate(session.token);
       await signing.sign(session.token, {
         type: "DRAWN",
