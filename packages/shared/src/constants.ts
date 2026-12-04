@@ -16,6 +16,9 @@ export const DEFAULT_PAGE_SIZE = 20;
 export const MAX_PAGE_SIZE = 100;
 
 export const CONTRACT_EXPIRY_DEFAULT_DAYS = 30;
+export const CONTRACT_MESSAGE_MAX_LENGTH = 2000;
+export const CONTRACT_EXPIRY_JOB_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+export const CONTRACT_EXPIRY_BATCH_SIZE = 100;
 
 export const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 export const SIGNING_IP_RATE_LIMIT_MAX = 120;

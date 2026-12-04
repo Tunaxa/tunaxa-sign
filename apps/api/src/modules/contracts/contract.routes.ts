@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { ReasonBodySchema } from "@axa-sign/shared";
+import { CreateContractSchema, UpdateContractSchema } from "@axa-sign/domain";
 import { validate } from "../../middleware/validate";
 import { requireOrganization } from "../../middleware/require-org";
 import { resendInvitationLimiter } from "../../middleware/rate-limit";
@@ -11,18 +12,6 @@ const router = Router();
 const service = new ContractService();
 
 router.use(requireOrganization);
-
-const CreateSchema = z.object({
-  title: z.string().min(1).max(255),
-  templateId: z.string().optional(),
-  source: z.enum(["MANUAL", "TEMPLATE", "CRM", "API", "IMPORT"]).default("MANUAL"),
-  expiresAt: z.coerce.date().optional(),
-});
-
-const UpdateSchema = z.object({
-  title: z.string().min(1).max(255).optional(),
-  expiresAt: z.coerce.date().optional(),
-});
 
 const ListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -39,7 +28,7 @@ const ResendParamsSchema = z.object({
   participantId: z.string().cuid(),
 });
 
-router.post("/", validate(CreateSchema), async (req, res, next) => {
+router.post("/", validate(CreateContractSchema), async (req, res, next) => {
   try {
     const contract = await service.create(
       req.user!.organizationId,
@@ -82,7 +71,11 @@ router.get("/:id/download", async (req, res, next) => {
   }
 });
 
-router.patch("/:id", validate(UpdateSchema), async (req, res, next) => {
+router.patch(
+  "/:id",
+  validate(IdParamsSchema, "params"),
+  validate(UpdateContractSchema),
+  async (req, res, next) => {
   try {
     const contract = await service.update(
       req.user!.organizationId,

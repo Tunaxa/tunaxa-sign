@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CONTRACT_MESSAGE_MAX_LENGTH } from "@axa-sign/shared";
 
 export const ContractStatus = z.enum([
   "DRAFT",
@@ -51,7 +52,7 @@ const TRANSITIONS: Record<ContractStatus, ContractStatus[]> = {
   PREPARING: ["SENT", "CANCELLED"],
   SENT: ["VIEWED", "IN_PROGRESS", "DECLINED", "EXPIRED", "CANCELLED"],
   VIEWED: ["IN_PROGRESS", "DECLINED", "EXPIRED", "CANCELLED"],
-  IN_PROGRESS: ["COMPLETED", "DECLINED", "CANCELLED"],
+  IN_PROGRESS: ["COMPLETED", "DECLINED", "EXPIRED", "CANCELLED"],
   COMPLETED: [],
   DECLINED: [],
   EXPIRED: [],
@@ -81,16 +82,24 @@ export function transitionContract(
 
 // ─── Zod Schemas ──────────────────────────────────────
 
+const futureDateSchema = z.coerce
+  .date()
+  .refine((date) => date.getTime() > Date.now(), {
+    message: "expiresAt must be in the future",
+  });
+
 export const CreateContractSchema = z.object({
   title: z.string().min(1).max(255),
   templateId: z.string().optional(),
   source: ContractSource.default("MANUAL"),
-  expiresAt: z.coerce.date().optional(),
+  expiresAt: futureDateSchema.optional(),
+  message: z.string().max(CONTRACT_MESSAGE_MAX_LENGTH).optional(),
 });
 
 export const UpdateContractSchema = z.object({
   title: z.string().min(1).max(255).optional(),
-  expiresAt: z.coerce.date().optional(),
+  expiresAt: futureDateSchema.optional(),
+  message: z.string().max(CONTRACT_MESSAGE_MAX_LENGTH).nullable().optional(),
 });
 
 export type CreateContractInput = z.infer<typeof CreateContractSchema>;

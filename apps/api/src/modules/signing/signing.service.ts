@@ -11,6 +11,7 @@ import {
 } from "../contracts/contract.service";
 import {
   ACTION_PARTICIPANT_TYPES,
+  assertContractNotExpired,
   assertSigningTurn,
   revokeUnsignedParticipantSessions,
   type Invitation,
@@ -116,6 +117,7 @@ export class SigningService {
     if (new Date() > session.expiresAt) {
       throw new UnauthorizedError("Signing session has expired");
     }
+    assertContractNotExpired(session.participant.contract);
 
     return {
       ...session,
@@ -138,6 +140,7 @@ export class SigningService {
     if (new Date() > session.expiresAt) {
       throw new UnauthorizedError("Signing session has expired");
     }
+    assertContractNotExpired(session.participant.contract);
 
     const cappedUserAgent = userAgent
       ? userAgent.slice(0, USER_AGENT_MAX_LENGTH)
@@ -234,6 +237,8 @@ export class SigningService {
       }
 
       const contract = participant.contract;
+      assertContractNotExpired(contract);
+
       if (contract.status === "DECLINED") {
         throw new ConflictError("Contract has already been declined by another participant");
       }
@@ -334,6 +339,7 @@ export class SigningService {
     if (new Date() > session.expiresAt) {
       throw new UnauthorizedError("Signing session has expired");
     }
+    assertContractNotExpired(session.participant.contract);
 
     const version = await prisma.contractVersion.findFirst({
       where: {
@@ -389,13 +395,14 @@ export class SigningService {
 
     const session = await prisma.signingSession.findFirst({
       where: { tokenHash },
-      include: { participant: true },
+      include: { participant: { include: { contract: true } } },
     });
 
     if (!session) throw new NotFoundError("Signing session");
     if (new Date() > session.expiresAt) {
       throw new UnauthorizedError("Signing session has expired");
     }
+    assertContractNotExpired(session.participant.contract);
 
     const updated = await prisma.signingSession.update({
       where: { id: session.id },
@@ -442,6 +449,7 @@ export class SigningService {
     if (session.participant.status === "SIGNED") {
       throw new ConflictError("Participant has already signed");
     }
+    assertContractNotExpired(session.participant.contract);
     if (isTerminalContractStatus(session.participant.contract.status)) {
       throw new ConflictError(
         `Contract is ${session.participant.contract.status.toLowerCase()} and cannot be signed`
@@ -547,8 +555,9 @@ export class SigningService {
 
           const current = await tx.contract.findUniqueOrThrow({
             where: { id: contract.id },
-            select: { currentVersionId: true, status: true },
+            select: { currentVersionId: true, status: true, expiresAt: true },
           });
+          assertContractNotExpired(current);
           if (isTerminalContractStatus(current.status)) {
             throw new ConflictError(
               `Contract is ${current.status.toLowerCase()} and cannot be signed`
@@ -691,6 +700,7 @@ export class SigningService {
           contractId: contract.id,
           contractTitle: contract.title,
           senderName: `${contract.creator.firstName} ${contract.creator.lastName}`,
+          message: contract.message,
         });
         await recordInvitationAudit(invitations, {
           organizationId: contract.organizationId,

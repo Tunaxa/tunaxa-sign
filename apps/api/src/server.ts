@@ -1,6 +1,7 @@
 import { createStorageClient } from "@axa-sign/storage";
 import { app } from "./app";
 import { registerEventHandlers } from "./events/register";
+import { startContractExpiryJob } from "./jobs/contract-expiry.job";
 import { CertificateService } from "./modules/certificates/certificate.service";
 
 const PORT = process.env.PORT || 3000;
@@ -8,6 +9,7 @@ const PORT = process.env.PORT || 3000;
 async function main() {
   // Wire domain events to side effects (email, webhooks, certificates)
   registerEventHandlers(new CertificateService());
+  await startContractExpiryJob();
 
   await createStorageClient().ensureBucket();
   console.log(`[API] Storage bucket ready: ${process.env.STORAGE_BUCKET || "axa-sign"}`);

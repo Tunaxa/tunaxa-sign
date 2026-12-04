@@ -47,3 +47,7 @@ export interface CleanupJob {
   type: "expired_sessions" | "old_documents" | "webhook_retries";
   olderThanDays?: number;
 }
+
+export interface ContractExpiryJob {
+  triggeredAt: string;
+}
