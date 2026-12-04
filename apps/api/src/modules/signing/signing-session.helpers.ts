@@ -1,10 +1,23 @@
 import prisma, { type Prisma } from "@axa-sign/database";
 import {
   ConflictError,
+  ContractExpiredError,
   SIGNING_SESSION_EXPIRY_HOURS,
   generateToken,
   hashToken,
 } from "@axa-sign/shared";
+
+export function assertContractNotExpired(contract: {
+  status: string;
+  expiresAt: Date | null;
+}) {
+  if (
+    contract.status === "EXPIRED" ||
+    (contract.expiresAt !== null && contract.expiresAt <= new Date())
+  ) {
+    throw new ContractExpiredError();
+  }
+}
 
 export const ACTION_PARTICIPANT_TYPES: Array<"SIGNER" | "APPROVER"> = [
   "SIGNER",

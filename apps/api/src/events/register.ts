@@ -174,6 +174,11 @@ export function registerEventHandlers(certificateService: CertificateService) {
     await emitWebhook(event, event.organizationId);
   });
 
+  // ── contract.expired → webhook ──
+  eventBus.on("contract.expired", async (event) => {
+    await emitWebhook(event, event.organizationId);
+  });
+
   // ── contract.created → webhook ──
   eventBus.on("contract.created", async (event) => {
     await emitWebhook(event, event.organizationId);

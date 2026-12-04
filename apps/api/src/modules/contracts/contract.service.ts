@@ -1,5 +1,7 @@
 import prisma, { type Prisma } from "@axa-sign/database";
 import {
+  CONTRACT_EXPIRY_BATCH_SIZE,
+  CONTRACT_EXPIRY_DEFAULT_DAYS,
   NotFoundError,
   BadRequestError,
   ConflictError,
@@ -14,6 +16,7 @@ import { StorageClient } from "@axa-sign/storage";
 import { AuditService } from "../audit/audit.service";
 import {
   ACTION_PARTICIPANT_TYPES,
+  assertContractNotExpired,
   assertSigningTurn,
   buildInvitations,
   createInvitationSession,
@@ -47,6 +50,7 @@ export async function queueInvitationEmails(
     contractId: string;
     contractTitle: string;
     senderName: string;
+    message?: string | null;
   },
   options?: { throwOnError?: boolean }
 ): Promise<void> {
@@ -62,6 +66,7 @@ export async function queueInvitationEmails(
         contractTitle: context.contractTitle,
         signingUrl,
         expiresAt: invitation.expiresAt,
+        message: context.message,
       });
 
       const notification = await prisma.notification.create({
@@ -133,6 +138,7 @@ export class ContractService {
         organizationId,
         createdBy: userId,
         expiresAt: input.expiresAt,
+        message: input.message,
         templateId: input.templateId,
       },
     });
@@ -251,9 +257,17 @@ export class ContractService {
     const invitations = buildInvitations(firstGroup);
 
     const updated = await prisma.$transaction(async (tx) => {
+      const sentAt = new Date();
+      const defaultExpiresAt = new Date(
+        sentAt.getTime() + CONTRACT_EXPIRY_DEFAULT_DAYS * 24 * 60 * 60 * 1000
+      );
       const claimed = await tx.contract.updateMany({
         where: { id: contractId, organizationId, status: "DRAFT" },
-        data: { status: "SENT", sentAt: new Date() },
+        data: {
+          status: "SENT",
+          sentAt,
+          ...(contract.expiresAt ? {} : { expiresAt: defaultExpiresAt }),
+        },
       });
 
       if (claimed.count !== 1) {
@@ -304,6 +318,7 @@ export class ContractService {
       contractId,
       contractTitle: contract.title,
       senderName: `${contract.creator.firstName} ${contract.creator.lastName}`,
+      message: contract.message,
     });
 
     await eventBus.emit({
@@ -347,7 +362,7 @@ export class ContractService {
 
       const contract = await tx.contract.findFirst({
         where: { id: contractId, organizationId },
-        select: { id: true, status: true, organizationId: true },
+        select: { id: true, status: true, expiresAt: true, organizationId: true },
       });
       if (!contract) throw new NotFoundError("Contract", contractId);
 
@@ -357,6 +372,8 @@ export class ContractService {
       if (!participant) {
         throw new NotFoundError("Participant", participantId);
       }
+
+      assertContractNotExpired(contract);
 
       if (!["SENT", "VIEWED", "IN_PROGRESS"].includes(contract.status)) {
         throw new ConflictError("Contract is not in a signable state");
@@ -413,6 +430,7 @@ export class ContractService {
         contractId: existingContract.id,
         contractTitle: existingContract.title,
         senderName: `${existingContract.creator.firstName} ${existingContract.creator.lastName}`,
+        message: existingContract.message,
       },
       { throwOnError: true }
     );
@@ -552,5 +570,85 @@ export class ContractService {
 
     const buffer = await storage.download(version.document.storageKey);
     return { buffer, title: contract.title };
+  }
+
+  async expireDueContracts(limit: number = CONTRACT_EXPIRY_BATCH_SIZE): Promise<{ expired: number }> {
+    const now = new Date();
+    const candidates = await prisma.contract.findMany({
+      where: {
+        status: { in: ["SENT", "VIEWED", "IN_PROGRESS"] },
+        expiresAt: { lte: now },
+      },
+      orderBy: { expiresAt: "asc" },
+      take: limit,
+      select: { id: true },
+    });
+
+    let expiredCount = 0;
+
+    for (const candidate of candidates) {
+      const expired = await prisma.$transaction(async (tx) => {
+        const locked = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM "contracts" WHERE id = ${candidate.id} FOR UPDATE
+        `;
+        if (locked.length !== 1) return null;
+
+        const contract = await tx.contract.findUnique({
+          where: { id: candidate.id },
+          select: { id: true, status: true, expiresAt: true, organizationId: true },
+        });
+        if (!contract) return null;
+
+        const currentTime = new Date();
+        if (
+          !["SENT", "VIEWED", "IN_PROGRESS"].includes(contract.status) ||
+          !contract.expiresAt ||
+          contract.expiresAt > currentTime
+        ) {
+          return null;
+        }
+
+        const transition = transitionContract(contract.status, "EXPIRED");
+        if (!transition.valid) return null;
+
+        await tx.contract.update({
+          where: { id: contract.id },
+          data: { status: "EXPIRED" },
+        });
+
+        await revokeAllSessions(tx, contract.id);
+
+        await tx.signingStep.updateMany({
+          where: {
+            contractId: contract.id,
+            status: { in: ["PENDING", "WAITING", "IN_PROGRESS"] },
+          },
+          data: { status: "SKIPPED", completedAt: currentTime },
+        });
+
+        await auditService.recordEvent(
+          {
+            type: "contract.expired",
+            organizationId: contract.organizationId,
+            contractId: contract.id,
+          },
+          tx
+        );
+
+        return { id: contract.id, organizationId: contract.organizationId, occurredAt: currentTime };
+      });
+
+      if (expired) {
+        expiredCount += 1;
+        await eventBus.emit({
+          type: "contract.expired",
+          organizationId: expired.organizationId,
+          contractId: expired.id,
+          occurredAt: expired.occurredAt,
+        });
+      }
+    }
+
+    return { expired: expiredCount };
   }
 }

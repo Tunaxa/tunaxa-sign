@@ -3,9 +3,15 @@ export function contractInvitationEmail(data: {
   contractTitle: string;
   signingUrl: string;
   expiresAt?: Date;
+  message?: string | null;
 }): { subject: string; html: string } {
   const expiryText = data.expiresAt
     ? `<p style="color:#666;font-size:13px;">This invitation expires on ${data.expiresAt.toLocaleDateString()}.</p>`
+    : "";
+
+  const trimmedMessage = data.message?.trim();
+  const messageBlock = trimmedMessage
+    ? `<div style="background:#f8f9fa;border-left:4px solid #1a1a2e;padding:12px 16px;margin:20px 0;border-radius:4px;color:#333;line-height:1.6;">${escapeHtml(trimmedMessage).replace(/\r\n|\r|\n/g, "<br>")}</div>`
     : "";
 
   return {
@@ -24,6 +30,7 @@ export function contractInvitationEmail(data: {
     <p style="color:#555;line-height:1.6;">
       <strong>${data.senderName}</strong> has sent you <strong>"${data.contractTitle}"</strong> for your signature.
     </p>
+    ${messageBlock}
     <div style="text-align:center;margin:30px 0;">
       <a href="${data.signingUrl}" style="background:#1a1a2e;color:#fff;padding:14px 32px;border-radius:6px;text-decoration:none;font-weight:600;display:inline-block;">
         Review & Sign Document

@@ -71,3 +71,9 @@ export class ConsentRequiredError extends AppError {
     super(message, "CONSENT_REQUIRED", 403);
   }
 }
+
+export class ContractExpiredError extends AppError {
+  constructor(message: string = "Contract has expired") {
+    super(message, "CONTRACT_EXPIRED", 409);
+  }
+}
