@@ -353,6 +353,11 @@ export class SigningService {
 
     const buffer = await storage.download(version.document.storageKey);
 
+    await prisma.signingSession.updateMany({
+      where: { id: session.id, viewedAt: null },
+      data: { viewedAt: new Date() },
+    });
+
     return {
       buffer,
       document: version.document,

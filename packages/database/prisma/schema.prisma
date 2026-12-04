@@ -267,6 +267,7 @@ model SigningSession {
   tokenHash         String
   expiresAt         DateTime
   authenticatedAt   DateTime?
+  viewedAt          DateTime?
   completedAt       DateTime?
   consentAcceptedAt DateTime?
   consentIp         String?

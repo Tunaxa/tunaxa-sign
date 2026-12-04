@@ -1,4 +1,4 @@
-import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
+import { PDFDocument, PDFPage, PDFFont, rgb, StandardFonts } from "pdf-lib";
 import { sha256, MAX_FILE_SIZE } from "@axa-sign/shared";
 
 export interface SignaturePlacement {
@@ -18,17 +18,37 @@ export interface PdfSignResult {
   signatureCount: number;
 }
 
+export interface CertificateParticipantData {
+  name: string;
+  email: string;
+  role: string;
+  signatureType: string | null;
+  ipAddress: string | null;
+  userAgent: string | null;
+  authenticationMethod: string | null;
+  consentAcceptedAt: Date | null;
+  authenticatedAt: Date | null;
+  viewedAt: Date | null;
+  signedAt: Date | null;
+}
+
 export interface CertificateOptions {
   contractTitle: string;
   contractId: string;
-  documentHash: string;
-  completedAt: Date;
-  participants: Array<{
-    name: string;
-    email: string;
-    role: string;
-    signedAt: Date;
-  }>;
+  documentHash?: string;
+  originalDocumentHash?: string;
+  finalDocumentHash?: string;
+  generatedAt?: Date;
+  completedAt: Date | null;
+  participants: Array<
+    | CertificateParticipantData
+    | {
+        name: string;
+        email: string;
+        role: string;
+        signedAt: Date;
+      }
+  >;
   serialNumber: string;
   issuer: string;
 }
@@ -109,6 +129,90 @@ export async function applySignatures(
   };
 }
 
+function formatUtcTimestamp(date: Date | null | undefined): string {
+  if (!date) return "Not recorded";
+  return `${date.toISOString().replace("T", " ").slice(0, 19)} UTC`;
+}
+
+function formatAuthMethod(method: string | null | undefined): string {
+  if (!method) return "Not recorded";
+  switch (method) {
+    case "session-token":
+      return "Unique signing session token";
+    case "email-link":
+      return "Email signing link";
+    case "otp":
+      return "One-time passcode (OTP)";
+    default:
+      return method;
+  }
+}
+
+/**
+ * Sanitizes any user-provided string against the PDF font's own supported
+ * character set, iterating by Unicode code point and stripping control chars.
+ */
+export function sanitizeForPdfFont(
+  input: string,
+  supportedCodePoints: Set<number>
+): { text: string; replaced: boolean } {
+  let text = "";
+  let replaced = false;
+
+  for (const ch of input) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) continue;
+    // Strip ASCII and C1 control characters
+    if (cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) {
+      continue;
+    }
+    if (supportedCodePoints.has(cp)) {
+      text += ch;
+    } else {
+      text += "?";
+      replaced = true;
+    }
+  }
+
+  return { text, replaced };
+}
+
+function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
+  if (text.length === 0) return [""];
+  const words = text.split(" ");
+  const lines: string[] = [];
+  let current = "";
+
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (font.widthOfTextAtSize(candidate, size) <= maxWidth) {
+      current = candidate;
+      continue;
+    }
+    if (current) {
+      lines.push(current);
+      current = "";
+    }
+    if (font.widthOfTextAtSize(word, size) <= maxWidth) {
+      current = word;
+    } else {
+      let chunk = "";
+      for (const ch of word) {
+        const nextChunk = chunk + ch;
+        if (font.widthOfTextAtSize(nextChunk, size) > maxWidth && chunk.length > 0) {
+          lines.push(chunk);
+          chunk = ch;
+        } else {
+          chunk = nextChunk;
+        }
+      }
+      current = chunk;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
 /**
  * Generates a completion certificate PDF with all signing evidence.
  */
@@ -118,122 +222,181 @@ export async function generateCertificate(
   const pdfDoc = await PDFDocument.create();
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const supportedChars = new Set<number>(font.getCharacterSet());
 
-  // Page 1 — Certificate
-  const page = pdfDoc.addPage([612, 792]); // US Letter
-  const { width, height } = page.getSize();
+  const PAGE_WIDTH = 612;
+  const PAGE_HEIGHT = 792;
+  const MARGIN_X = 60;
+  const CONTENT_WIDTH = PAGE_WIDTH - MARGIN_X * 2;
+  const BOTTOM_MARGIN = 75;
 
-  // Border
-  page.drawRectangle({
-    x: 40,
-    y: 40,
-    width: width - 80,
-    height: height - 80,
-    borderColor: rgb(0.1, 0.1, 0.18),
-    borderWidth: 2,
-  });
+  let anyCharacterReplaced = false;
+  const sanitize = (raw: string): string => {
+    const result = sanitizeForPdfFont(raw, supportedChars);
+    if (result.replaced) anyCharacterReplaced = true;
+    return result.text;
+  };
+
+  const addPageWithBorder = (): { page: PDFPage; y: number } => {
+    const p = pdfDoc.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
+    p.drawRectangle({
+      x: 36,
+      y: 36,
+      width: PAGE_WIDTH - 72,
+      height: PAGE_HEIGHT - 72,
+      borderColor: rgb(0.1, 0.1, 0.18),
+      borderWidth: 1.5,
+    });
+    return { page: p, y: PAGE_HEIGHT - 70 };
+  };
+
+  let { page, y } = addPageWithBorder();
+
+  const ensureSpace = (neededHeight: number) => {
+    if (y - neededHeight < BOTTOM_MARGIN) {
+      ({ page, y } = addPageWithBorder());
+    }
+  };
+
+  const drawWrapped = (
+    rawText: string,
+    opts: {
+      size?: number;
+      useBold?: boolean;
+      color?: ReturnType<typeof rgb>;
+      indent?: number;
+      lineGap?: number;
+    } = {}
+  ) => {
+    const size = opts.size ?? 9;
+    const activeFont = opts.useBold ? boldFont : font;
+    const color = opts.color ?? rgb(0.12, 0.12, 0.16);
+    const indent = opts.indent ?? 0;
+    const lineGap = opts.lineGap ?? size + 4;
+    const safe = sanitize(rawText);
+    const lines = wrapText(safe, activeFont, size, CONTENT_WIDTH - indent);
+
+    for (const line of lines) {
+      ensureSpace(lineGap);
+      page.drawText(line, {
+        x: MARGIN_X + indent,
+        y,
+        size,
+        font: activeFont,
+        color,
+      });
+      y -= lineGap;
+    }
+  };
 
   // Header
-  page.drawText("CERTIFICATE OF COMPLETION", {
-    x: 156,
-    y: height - 100,
-    size: 18,
-    font: boldFont,
+  drawWrapped("CERTIFICATE OF COMPLETION", {
+    size: 16,
+    useBold: true,
     color: rgb(0.1, 0.1, 0.18),
+    lineGap: 20,
   });
-
-  page.drawText("AXA SIGN — Document Signing Service", {
-    x: 190,
-    y: height - 120,
-    size: 10,
-    font,
-    color: rgb(0.4, 0.4, 0.5),
-  });
-
-  // Serial
-  page.drawText(`Serial Number: ${options.serialNumber}`, {
-    x: 70,
-    y: height - 160,
+  drawWrapped("AXA SIGN - Document Signing Service", {
     size: 9,
-    font,
     color: rgb(0.4, 0.4, 0.5),
+    lineGap: 18,
   });
 
-  // Contract info
-  page.drawText(options.contractTitle, {
-    x: 70,
-    y: height - 200,
-    size: 14,
-    font: boldFont,
-  });
+  const generatedAt = options.generatedAt ?? new Date();
+  const originalHash = options.originalDocumentHash ?? options.documentHash ?? "Not recorded";
+  const finalHash = options.finalDocumentHash ?? options.documentHash ?? "Not recorded";
 
-  page.drawText(`Contract ID: ${options.contractId}`, {
-    x: 70,
-    y: height - 220,
-    size: 9,
-    font,
-  });
+  drawWrapped(`Serial Number: ${options.serialNumber}`, { size: 9, color: rgb(0.35, 0.35, 0.42) });
+  drawWrapped(`Generated: ${formatUtcTimestamp(generatedAt)}`, { size: 9, color: rgb(0.35, 0.35, 0.42) });
+  y -= 6;
 
-  page.drawText(`Document SHA-256: ${options.documentHash}`, {
-    x: 70,
-    y: height - 235,
+  drawWrapped(`Contract Title: ${options.contractTitle}`, { size: 11, useBold: true, lineGap: 15 });
+  drawWrapped(`Contract ID: ${options.contractId}`, { size: 9 });
+  drawWrapped(`Completed: ${formatUtcTimestamp(options.completedAt)}`, { size: 9 });
+  drawWrapped(`Original document SHA-256 (as sent for signature): ${originalHash}`, {
     size: 8,
-    font,
-    color: rgb(0.4, 0.4, 0.5),
+    color: rgb(0.3, 0.3, 0.38),
+    lineGap: 12,
+  });
+  drawWrapped(`Final sealed document SHA-256: ${finalHash}`, {
+    size: 8,
+    color: rgb(0.3, 0.3, 0.38),
+    lineGap: 16,
   });
 
-  page.drawText(`Completed: ${options.completedAt.toISOString()}`, {
-    x: 70,
-    y: height - 255,
-    size: 9,
-    font,
+  drawWrapped("Signers & Signing Evidence", {
+    size: 11,
+    useBold: true,
+    color: rgb(0.1, 0.1, 0.18),
+    lineGap: 16,
   });
 
-  // Participants section
-  page.drawText("Participants", {
-    x: 70,
-    y: height - 290,
-    size: 12,
-    font: boldFont,
-  });
+  options.participants.forEach((rawParticipant, idx) => {
+    const p: CertificateParticipantData = {
+      name: rawParticipant.name,
+      email: rawParticipant.email,
+      role: rawParticipant.role,
+      signatureType: "signatureType" in rawParticipant ? rawParticipant.signatureType : null,
+      ipAddress: "ipAddress" in rawParticipant ? rawParticipant.ipAddress : null,
+      userAgent: "userAgent" in rawParticipant ? rawParticipant.userAgent : null,
+      authenticationMethod:
+        "authenticationMethod" in rawParticipant ? rawParticipant.authenticationMethod : null,
+      consentAcceptedAt:
+        "consentAcceptedAt" in rawParticipant ? rawParticipant.consentAcceptedAt : null,
+      authenticatedAt:
+        "authenticatedAt" in rawParticipant ? rawParticipant.authenticatedAt : null,
+      viewedAt: "viewedAt" in rawParticipant ? rawParticipant.viewedAt : null,
+      signedAt: rawParticipant.signedAt ?? null,
+    };
 
-  let y = height - 315;
-  for (const p of options.participants) {
-    page.drawText(`• ${p.name}  (${p.email})`, {
-      x: 85,
-      y,
+    ensureSpace(130);
+    drawWrapped(`Signer ${idx + 1}: ${p.name} (${p.role.toUpperCase()})`, {
       size: 10,
-      font,
+      useBold: true,
+      lineGap: 14,
     });
-    page.drawText(p.role.toUpperCase(), {
-      x: 420,
-      y,
+    drawWrapped(`Invitation sent to: ${p.email}`, { size: 9, indent: 10 });
+    drawWrapped(
+      "The signer accessed the document through a unique link sent to the address above.",
+      { size: 8, indent: 10, color: rgb(0.35, 0.35, 0.42), lineGap: 12 }
+    );
+    drawWrapped(`Signature Type: ${p.signatureType || "Not recorded"}`, { size: 9, indent: 10 });
+    drawWrapped(
+      `Authentication recorded: ${formatAuthMethod(p.authenticationMethod)}`,
+      { size: 9, indent: 10 }
+    );
+    drawWrapped(`IP Address: ${p.ipAddress || "Not recorded"}`, { size: 9, indent: 10 });
+    drawWrapped(`User-Agent: ${p.userAgent || "Not recorded"}`, { size: 9, indent: 10 });
+    drawWrapped(`Consent Accepted: ${formatUtcTimestamp(p.consentAcceptedAt)}`, {
       size: 9,
-      font,
+      indent: 10,
     });
-    page.drawText(p.signedAt.toISOString().slice(0, 16), {
-      x: 300,
-      y: y - 14,
-      size: 8,
-      font,
-      color: rgb(0.4, 0.4, 0.5),
+    drawWrapped(`Authenticated: ${formatUtcTimestamp(p.authenticatedAt)}`, {
+      size: 9,
+      indent: 10,
     });
-    y -= 32;
+    drawWrapped(`Document Viewed: ${formatUtcTimestamp(p.viewedAt)}`, {
+      size: 9,
+      indent: 10,
+    });
+    drawWrapped(`Document Signed: ${formatUtcTimestamp(p.signedAt)}`, {
+      size: 9,
+      indent: 10,
+    });
+    y -= 8;
+  });
+
+  if (anyCharacterReplaced) {
+    ensureSpace(32);
+    drawWrapped(
+      "Note: Some characters could not be displayed in this font and were replaced with '?'. Original values are stored in the system.",
+      { size: 8, color: rgb(0.45, 0.3, 0.1), lineGap: 12 }
+    );
   }
 
-  // Signature block
-  page.drawText("Issued by AXA Sign (Tunaxa)", {
-    x: 70,
-    y: 110,
-    size: 9,
-    font,
-  });
-
-  // Issuer signature line
-  page.drawLine({
-    start: { x: 70, y: 95 },
-    end: { x: 250, y: 95 },
-  });
+  ensureSpace(30);
+  y -= 4;
+  drawWrapped(`Issued by ${options.issuer}`, { size: 9, color: rgb(0.3, 0.3, 0.38) });
 
   return Buffer.from(await pdfDoc.save());
 }

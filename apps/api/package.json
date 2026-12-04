@@ -6,7 +6,7 @@
     "build": "tsc",
     "dev": "tsx watch src/server.ts",
     "start": "node dist/server.js",
-    "test": "tsx --test --test-concurrency=1 --test-timeout=120000 test/template-engine.service.test.mts test/document-upload.service.test.mts test/document-validation.test.mts test/rate-limit.test.mts test/contract-send.service.test.mts test/document-org-scoping.test.mts test/signing-chain.test.mts test/sequential-signing.test.mts test/audit-chain.test.mts test/download.test.mts test/audit-contract.test.mts test/signing-consent.test.mts test/signing-decline.test.mts test/resend-invitation.test.mts test/contract-void.test.mts test/contract-expiry.test.mts",
+    "test": "tsx --test --test-concurrency=1 --test-timeout=120000 test/template-engine.service.test.mts test/document-upload.service.test.mts test/document-validation.test.mts test/rate-limit.test.mts test/contract-send.service.test.mts test/document-org-scoping.test.mts test/signing-chain.test.mts test/sequential-signing.test.mts test/audit-chain.test.mts test/download.test.mts test/audit-contract.test.mts test/signing-consent.test.mts test/signing-decline.test.mts test/resend-invitation.test.mts test/contract-void.test.mts test/contract-expiry.test.mts test/certificate-details.test.mts",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist"
   },
@@ -36,6 +36,7 @@
     "@types/compression": "^1.7.5",
     "@types/morgan": "^1.9.9",
     "@types/multer": "^1.4.12",
+    "pdfjs-dist": "^4.10.38",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0"
   }
